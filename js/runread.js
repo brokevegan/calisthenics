@@ -186,10 +186,11 @@
   }
 
   // A smaller copy to keep with the run record.
-  async function shrink(file) {
+  async function shrink(file, longest) {
     const loaded = await loadImage(file);
     try {
-      const scale = Math.min(1, 800 / loaded.img.naturalWidth);
+      // a screenshot: 800 wide; a photo (longest side given): no side over that
+      const scale = longest ? Math.min(1, longest / Math.max(loaded.img.naturalWidth, loaded.img.naturalHeight)) : Math.min(1, 800 / loaded.img.naturalWidth);
       const c = document.createElement("canvas");
       c.width = Math.round(loaded.img.naturalWidth * scale);
       c.height = Math.round(loaded.img.naturalHeight * scale);

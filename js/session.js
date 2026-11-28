@@ -30,11 +30,11 @@
       }
     });
     workout.cool.forEach(function (g) {
-      steps.push({ t: "guide", phase: "cool", key: g.key, label: g.label, unit: g.unit, amount: g.amount, note: g.note || "", est: E.guideSeconds(g) });
+      steps.push({ t: "guide", phase: g.phase || "cool", key: g.key, label: g.label, unit: g.unit, amount: g.amount, note: g.note || "", est: E.guideSeconds(g) });
     });
     steps.push({ t: "end", est: 0 });
     const s = {
-      kind: opts.kind || "workout", idx: workout.idx, practice: !!opts.practice, title: workout.title, minutes: workout.minutes,
+      kind: opts.kind || "workout", idx: workout.idx, practice: !!opts.practice, title: workout.title, minutes: workout.minutes, feel: opts.feel || null,
       budgetSec: workout.minutes * 60, items: items, steps: steps, at: -1, startedAt: now, stepStartedAt: now, pausedAt: null, pausedMs: 0,
       totalPausedMs: 0, lastSeenAt: now, restSeconds: 60, running: false, cuePhase: -1, cueSecond: null, testResults: {}, testValue: null, autoPaused: false,
     };
@@ -242,8 +242,18 @@
     }
     return { type: "end" };
   }
-  function addRest(s, extra) { if (step(s).t === "rest") s.restSeconds += extra; }
+  function addRest(s, extra) { if (step(s).t === "rest") s.restSeconds = Math.max(0, s.restSeconds + extra); }
   function skipStep(s, now) { advance(s, now); }
+  /** Short on time: every rest still to come runs at its shortest. Returns the seconds the workout still needs. */
+  function hurry(s, now) {
+    let need = 0;
+    for (let n = s.at; n < s.steps.length; n++) { const x = s.steps[n]; need += x.t === "rest" ? x.min + x.est : x.est; }
+    s.budgetSec = Math.min(s.budgetSec, Math.round(activeSeconds(s, now) + need));
+    if (step(s).t === "rest") s.restSeconds = Math.min(s.restSeconds, step(s).min);
+    return need;
+  }
+  /** More time after all: the finish moves out, and the rests still to come stretch towards their longest. */
+  function extend(s, seconds) { s.budgetSec += seconds; }
 
   function skipExercise(s, now) {
     const st = step(s);
@@ -310,6 +320,6 @@
     create: create, step: step, view: view, tick: tick, pause: pause, resume: resume, advance: advance, completeRepSet: completeRepSet, stopHold: stopHold,
     editLast: editLast, lastSet: lastSet, nextWork: nextWork, addRest: addRest, skipStep: skipStep, skipExercise: skipExercise, finishEarly: finishEarly,
     startTestClock: startTestClock, stopTestClock: stopTestClock, recordTestValue: recordTestValue, progress: progress, timeLeft: timeLeft,
-    activeSeconds: activeSeconds, summary: summary, elapsedMs: elapsedMs, phasesFor: phasesFor, flexRest: flexRest,
+    activeSeconds: activeSeconds, summary: summary, elapsedMs: elapsedMs, phasesFor: phasesFor, flexRest: flexRest, hurry: hurry, extend: extend,
   };
 })(window);

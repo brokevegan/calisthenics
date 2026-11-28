@@ -40,6 +40,8 @@
   function putShot(id, blob) { return tx("readwrite", function (s) { return s.put(blob, id); }); }
   function getShot(id) { return tx("readonly", function (s) { return s.get(id); }); }
   function allShotIds() { return tx("readonly", function (s) { return s.getAllKeys(); }); }
+  function delShot(id) { return tx("readwrite", function (s) { return s.delete(id); }); }
+  function clearShots() { return tx("readwrite", function (s) { return s.clear(); }); }
 
   function blobToDataUrl(blob) {
     return new Promise(function (ok, bad) {
@@ -89,5 +91,5 @@
     for (let i = 0; i < ids.length; i++) await putShot(ids[i], await dataUrlToBlob(payload.shots[ids[i]]));
   }
 
-  root.Store = { load: load, save: save, putShot: putShot, getShot: getShot, makeBackup: makeBackup, shareBackup: shareBackup, readBackup: readBackup, applyBackupShots: applyBackupShots };
+  root.Store = { load: load, save: save, putShot: putShot, getShot: getShot, delShot: delShot, clearShots: clearShots, blobToDataUrl: blobToDataUrl, makeBackup: makeBackup, shareBackup: shareBackup, readBackup: readBackup, applyBackupShots: applyBackupShots };
 })(window);

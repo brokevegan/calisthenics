@@ -86,6 +86,25 @@
     { key: "doorway_pec", label: "Doorway Chest Stretch", unit: "sec_side", amount: 30 },
     { key: "wall_angel", label: "Wall Angel", unit: "reps", amount: 5, note: "Slow reps" },
   ];
+  // Two more short guided sessions, besides the snack: gentle mobility for rest days or a day too sore to train (back,
+  // chest, hips and legs), and a stretch after a run (calves, hamstrings, hip flexors). The workbook's own cool-down moves
+  // and doses.
+  const MOBILITY = [
+    { key: "cat_cow", label: "Cat-Cow", unit: "reps", amount: 8, note: "Slow reps" },
+    { key: "thoracic_ext", label: "Thoracic Extension Over Chair", unit: "reps", amount: 8, note: "Slow reps" },
+    { key: "doorway_pec", label: "Doorway Chest Stretch", unit: "sec_side", amount: 30, note: "Each side" },
+    { key: "wall_angel", label: "Wall Angel", unit: "reps", amount: 8, note: "Slow reps" },
+    { key: "hip_flexor_stretch", label: "Kneeling Hip Flexor Stretch", unit: "sec_side", amount: 30, note: "Each side" },
+    { key: "hamstring_stretch", label: "Lying Hamstring Stretch", unit: "sec_side", amount: 30, note: "Each leg" },
+    { key: "calf_stretch", label: "Wall Calf Stretch", unit: "sec_side", amount: 30, note: "Each leg" },
+    { key: "chin_tuck", label: "Chin Tuck", unit: "reps", amount: 10 },
+  ];
+  const AFTER_RUN = [
+    { key: "calf_stretch", label: "Wall Calf Stretch", unit: "sec_side", amount: 30, note: "Each leg" },
+    { key: "hamstring_stretch", label: "Lying Hamstring Stretch", unit: "sec_side", amount: 30, note: "Each leg" },
+    { key: "hip_flexor_stretch", label: "Kneeling Hip Flexor Stretch", unit: "sec_side", amount: 30, note: "Each side" },
+    { key: "cat_cow", label: "Cat-Cow", unit: "reps", amount: 6, note: "Slow reps" },
+  ];
   const PREP_ITEMS = [
     "Read how to do Monday's and Tuesday's moves (tap any exercise for its how-to).",
     "Test your table and chairs. The table must not tip or slide when you pull hard on the edge. Use a solid four-legged chair with its back against a wall.",
@@ -104,8 +123,8 @@
     GROUP_ORDER.forEach(function (g) { tiers[g] = 1; });
     return {
       version: 1, tiers: tiers, goals: {}, topped: {}, pace: {}, done: {}, runs: [], tests: [], events: [], history: [],
-      seeds: {}, lastPicks: {}, minutes: { strength: 30, runDay: 20 }, snacks: {}, prep: {}, wall: [],
-      settings: { voice: true, beeps: true }, lastBackup: null, active: null,
+      seeds: {}, lastPicks: {}, minutes: { strength: 30, runDay: 20 }, snacks: {}, extras: {}, prep: {}, wall: [], shoes: null, shoesPast: [], photos: [], body: [],
+      settings: { voice: true, beeps: true, anim: true }, lastBackup: null, active: null,
     };
   }
 
@@ -135,8 +154,24 @@
     const need = partsNeeded(day);
     return (!need.run || !!dn.run) && (!need.strength || !!dn.strength);
   }
+  // Where the person's plan starts (state.from, a day of the plan; 0 is week 1's Monday). The workouts before it that
+  // were not done are let go: not held, not behind, not missed. It only ever moves later (startFrom).
+  function isLetGo(state, idx) { return idx < (state.from || 0) && isTraining(idx) && !isComplete(state, idx); }
+  function startFrom(state, idx, today) {
+    const to = Math.max(0, Math.min(TOTAL_DAYS - 1, idx));
+    if (to <= (state.from || 0)) return false;
+    state.from = to;
+    state.fromSet = today || null;
+    return true;
+  }
+  /** How many training days the person's plan has: all 312, less those let go. */
+  function planCount(state) {
+    let n = 0;
+    for (let i = 0; i < TOTAL_DAYS; i++) if (isTraining(i) && !isLetGo(state, i)) n++;
+    return n;
+  }
   function queueHead(state) {
-    for (let i = 0; i < TOTAL_DAYS; i++) if (isTraining(i) && !isComplete(state, i)) return i;
+    for (let i = state.from || 0; i < TOTAL_DAYS; i++) if (isTraining(i) && !isComplete(state, i)) return i;
     return null;
   }
   function canStart(state, idx, today) {
@@ -175,7 +210,7 @@
   function status(state, today) {
     const head = queueHead(state);
     let behind = 0;
-    for (let i = 0; i < TOTAL_DAYS; i++) {
+    for (let i = state.from || 0; i < TOTAL_DAYS; i++) {
       if (isTraining(i) && planDay(i).date < today && !isComplete(state, i)) behind++;
     }
     const proj = projection(state, today);
@@ -280,7 +315,10 @@
     };
   }
   function seedOf(state, idx) { return state.seeds[idx] != null ? state.seeds[idx] : hash(idx); }
-  function reshuffle(state, idx) { state.seeds[idx] = (seedOf(state, idx) + 7919 + Date.now() % 100000) >>> 0; }
+  function reshuffle(state, idx) {
+    state.seeds[idx] = (seedOf(state, idx) + 7919 + Date.now() % 100000) >>> 0;
+    if (state.swaps) delete state.swaps[idx];
+  }
 
   const RACE_WEEK_SKIP = { jump_lunge: 1, pistol: 1, nordic: 1, pogo: 1 };
 
@@ -315,13 +353,33 @@
     return {
       key: key, name: ex.name, group: lv.group, role: lv.role, unit: lv.unit, lo: lv.lo, hi: lv.hi, baseGoal: base, goal: goal,
       eased: goal !== base, sets: sets, planSets: sets, main: !!meta.main, keep: !!meta.keep, fixed: !!lv.fixed,
-      rest: short ? [30, 45] : [60, 90], logs: [],
+      rest: restRange(state, short), logs: [],
     };
   }
+  // The workbook's rests are 60-90 s between sets, 30-45 s on core and posture work. Settings can shorten or lengthen them.
+  const REST_SCALE = { short: 0.75, long: 1.35 };
+  function restRange(state, short) {
+    const k = REST_SCALE[state.settings && state.settings.rest] || 1, r = short ? [30, 45] : [60, 90];
+    return [Math.round(r[0] * k / 5) * 5, Math.round(r[1] * k / 5) * 5];
+  }
 
+  /** What a slot could hold instead of what it has now: the other unlocked exercises with the same job. */
+  function swapOptions(state, idx, slotNo) {
+    const day = planDay(idx), slot = (DAY_SLOTS[day.d] || [])[slotNo];
+    if (!slot || slot.meta.fixed) return [];
+    const now = {};
+    pickExercises(state, day, makeRng(seedOf(state, idx))).forEach(function (it) { now[it.key] = true; });
+    return poolFor(state, slot.meta.role, now, day);
+  }
+  function setSwap(state, idx, slotNo, key) {
+    state.swaps = state.swaps || {};
+    (state.swaps[idx] = state.swaps[idx] || {})[slotNo] = key;
+  }
   function pickExercises(state, day, rng) {
-    const taken = {}, items = [];
-    (DAY_SLOTS[day.d] || []).forEach(function (slot) {
+    const taken = {}, items = [], swaps = (state.swaps && state.swaps[day.idx]) || {};
+    // an exercise the person swapped in is theirs: no other slot may take it first
+    Object.keys(swaps).forEach(function (n) { taken[swaps[n]] = true; });
+    (DAY_SLOTS[day.d] || []).forEach(function (slot, slotNo) {
       if (!unlockedIn(state, slot).length) return;
       if (day.w === 52 && slot.levels.every(function (l) { return RACE_WEEK_SKIP[l.key]; })) return;
       const anchor = anchorOf(state, slot);
@@ -337,9 +395,13 @@
           if (recent.indexOf(k) >= 0) v *= 0.35;
           return v;
         }, rng);
+        const want = swaps[slotNo];
+        if (want && LEVELS[want] && LEVELS[want].role === slot.meta.role && isUnlocked(state, want)) key = want;
       }
       taken[key] = true;
-      items.push(makeItem(state, day, key, slot.meta));
+      const item = makeItem(state, day, key, slot.meta);
+      item.slot = slotNo;
+      items.push(item);
     });
     return items;
   }
@@ -385,11 +447,12 @@
     return false;
   }
 
-  function fitToTime(state, day, items, budget, rng) {
+  function fitToTime(state, day, items, budget, rng, easy) {
     while (workSeconds(state, items, 0) > budget && shrink(items)) { /* keep shrinking */ }
     const tooTight = workSeconds(state, items, 0) > budget;
     let extras = 0;
-    for (let guard = 0; guard < 60; guard++) {
+    // (an easier day adds nothing back to fill the time: it finishes sooner)
+    for (let guard = 0; guard < 60 && !easy; guard++) {
       const full = workSeconds(state, items, 1);
       if (full >= budget) break;
       let target = null;
@@ -432,6 +495,8 @@
     if (g.unit === "reps") return g.amount * 3.5 + 5;
     return 40;
   }
+  /** About how long a list of guided moves takes, in whole minutes. */
+  function guideMinutes(list) { return Math.max(1, Math.round(list.reduce(function (t, g) { return t + guideSeconds(g); }, 0) / 60)); }
 
   function buildWorkout(state, idx, minutes, opts) {
     opts = opts || {};
@@ -443,17 +508,28 @@
     if (day.mobilityOnly) return out;
     if (opts.warmup !== false) out.warmup = WARMUP_S.map(function (g) { return Object.assign({}, g); });
     const warmSec = out.warmup.length ? WARMUP_SECONDS : 0;
-    if (!opts.practice) out.tests = testsDue(state, day);
+    // (an easier day, chosen when tired: no checkpoint test; a tired max would say little, and the test waits)
+    if (!opts.practice && !opts.easy) out.tests = testsDue(state, day);
     let testSec = 0;
     out.tests.forEach(function (g) { TESTS[g].forEach(function () { testSec += 150; }); });
     const budget = minutes * 60 - warmSec - coolSec - testSec;
     const items = pickExercises(state, day, rng);
-    const fit = fitToTime(state, day, items, budget, rng);
+    // an easier day (the person said they are tired): each goal a step lower and one set fewer, and like a cutback
+    // week's goals they do not raise anything (eased), so the next normal day picks up where the goals were
+    if (opts.easy) {
+      items.forEach(function (it) {
+        it.goal = Math.max(it.lo, Math.min(it.goal, it.baseGoal - stepOf(it.unit)));
+        it.sets = it.planSets = Math.max(1, it.sets - 1);
+        it.eased = true; it.easyDay = true;
+      });
+      out.easy = true;
+    }
+    const fit = fitToTime(state, day, items, budget, rng, !!opts.easy);
     out.items = items;
     out.restR = fit.r;
     out.tooTight = fit.tooTight;
     out.estSeconds = warmSec + coolSec + testSec + fit.seconds;
-    out.maxedOut = out.estSeconds < minutes * 60 - 120;
+    out.maxedOut = !opts.easy && out.estSeconds < minutes * 60 - 120;
     return out;
   }
 
@@ -482,11 +558,18 @@
   function applyGoal(state, item, report) {
     const logs = (item.logs || []).filter(Boolean);
     const planned = item.sets;
-    if (item.skipped || !logs.length) { report.push({ key: item.key, name: item.name, result: "skipped", goal: item.goal, unit: item.unit, next: goalOf(state, item.key), sets: [] }); return; }
+    if (item.skipped || !logs.length) {
+      // skipped by the person, or not reached in a workout finished early (notDone): both repeat their goal next time
+      const rec0 = { key: item.key, name: item.name, result: "skipped", goal: item.goal, unit: item.unit, next: goalOf(state, item.key), sets: [] };
+      if (!item.skipped) rec0.notDone = true;
+      report.push(rec0);
+      return;
+    }
     const actuals = logs.map(function (l) { return l.actual; });
     const allDone = logs.length >= planned;
     const allMet = allDone && actuals.every(function (a) { return a >= item.goal; });
     const rec = { key: item.key, name: item.name, goal: item.goal, unit: item.unit, sets: actuals, result: allMet ? "met" : "short", topped: false };
+    if (!allDone) rec.planned = planned;   // finished early: how many sets there were to do
     const step = stepOf(item.unit), base = item.baseGoal;
     if (allMet && !item.eased) {
       const low = Math.min.apply(null, actuals);
@@ -498,7 +581,8 @@
       }
     }
     logs.forEach(function (l) {
-      if ((item.unit === "reps" || item.unit === "side") && l.ms && l.actual) {
+      // a set done to the app's count says nothing about the person's own pace
+      if ((item.unit === "reps" || item.unit === "side") && l.ms && l.actual && !l.paced) {
         const rate = l.ms / 1000 / l.actual / (item.unit === "side" ? 2 : 1);
         if (rate >= 1.5 && rate <= 15) {
           const was = state.pace[item.key];
@@ -523,6 +607,8 @@
     if (session.kind === "workout") {
       state.lastPicks[planDay(session.idx).d] = session.items.map(function (it) { return it.key; });
       state.history.push({ idx: session.idx, date: today, minutes: session.minutes, effort: extra.effort || null, activeSec: extra.activeSec || null, items: items });
+      if (session.feel) state.history[state.history.length - 1].feel = session.feel;
+      if (extra.note) state.history[state.history.length - 1].note = String(extra.note).slice(0, 500);
       const met = items.filter(function (i) { return i.result === "met"; }).length;
       var dayComplete = markPart(state, session.idx, "strength", { date: today, effort: extra.effort || null, met: met, total: items.length }, today);
     }
@@ -567,6 +653,165 @@
     const dayComplete = markPart(state, idx, "run", { date: today, verdict: ev.verdict }, today);
     return { run: rec, evaluation: ev, dayComplete: dayComplete };
   }
+  // ---- the person's own running
+  /** What kind of run a planned run is: "walkrun", "test", "easy", "long", "extended", "hills", "intervals", "tempo",
+      "half", "marathon" (marathon-pace work) or "race". */
+  function runKind(run) {
+    if (!run) return null;
+    if (run.test) return "test";
+    if (run.race) return "race";
+    const tag = String(run.short || "").split(" ")[0];
+    return { "R/W": "walkrun", RUN: "easy", EASY: "easy", SHAKE: "easy", LONG: "long", "MED-LONG": "extended", HILLS: "hills", INTV: "intervals",
+      TEMPO: "tempo", HALF: "half", MP: "marathon" }[tag] || "easy";
+  }
+  /** A marathon goal typed as hours and minutes ("4:30", "4:30:00", "4"): seconds, or null if it is not a time between
+      2 and 8 hours. */
+  function parseGoal(text) {
+    const m = /^\s*(\d{1,2})(?::(\d{1,2}))?(?::(\d{1,2}))?\s*$/.exec(String(text == null ? "" : text));
+    if (!m) return null;
+    const mins = +(m[2] || 0), secs = +(m[3] || 0);
+    if (mins > 59 || secs > 59) return null;
+    const total = +m[1] * 3600 + mins * 60 + secs;
+    return total >= 2 * 3600 && total <= 8 * 3600 ? total : null;
+  }
+  /** What the records say about the person's running. Nothing here is a prescription: every figure is their own.
+      tests   mile tests in order: [{date, week, sec}]
+      easy    {sec, n}: the middle pace (seconds a mile) of their latest easy outings (up to 5), once there are two
+      goal    {sec, pace}: their marathon goal time and the pace it means, if they set one
+      next    the next mile test in the plan from day `from` on: {idx, week, date}, or null */
+  function runFacts(state, from) {
+    const kind = function (r) { return r.idx == null ? null : runKind(planDay(r.idx).run); };
+    const tests = state.runs.filter(function (r) { return r.test && r.durationSec; })
+      .map(function (r) { return { date: r.date, week: r.week, sec: r.durationSec }; })
+      .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    const EASY = { easy: 1, long: 1, walkrun: 1 };      // not the extended runs: they have a faster stretch in the middle
+    const paces = state.runs.filter(function (r) { return r.paceSec && r.distanceMi && EASY[kind(r)]; }).slice(-5)
+      .map(function (r) { return r.paceSec; }).sort(function (a, b) { return a - b; });
+    const mid = paces.length % 2 ? paces[(paces.length - 1) / 2] : (paces[paces.length / 2 - 1] + paces[paces.length / 2]) / 2;
+    const goalSec = state.settings && state.settings.goalSec;
+    let next = null;
+    for (let i = Math.max(0, from || 0); i < TOTAL_DAYS && !next; i++) {
+      const d = planDay(i);
+      if (d.run && d.run.test && !(state.done && state.done[i] && state.done[i].run)) next = { idx: i, week: d.w, date: d.date };
+    }
+    return { tests: tests, easy: paces.length >= 2 ? { sec: Math.round(mid), n: paces.length } : null,
+      goal: goalSec ? { sec: goalSec, pace: Math.round(goalSec / 26.2188) } : null, next: next };
+  }
+  // ------------------------------------------------------------ running shoes
+  // The miles on the pair in use: what it had on it when the person entered it, plus every run since. Most running shoes
+  // last 300 to 500 miles, so the app suggests a look at a limit (400 unless changed). The plan runs about 820 miles, so
+  // a pair or two will wear out on the way.
+  const SHOE_LIMIT = 400;
+  function shoeMiles(state) {
+    const sh = state.shoes || {};
+    let skip = +sh.skip || 0;     // runs already logged on the day a new pair began were run in the old one
+    const runs = state.runs.filter(function (r) {
+      if (!r.distanceMi || (sh.since && r.date < sh.since)) return false;
+      if (r.date === sh.since && skip > 0) { skip--; return false; }
+      return true;
+    });
+    const miles = Math.round(((+sh.before || 0) + runs.reduce(function (t, r) { return t + r.distanceMi; }, 0)) * 10) / 10;
+    return { miles: miles, since: sh.since || null, before: +sh.before || 0, name: sh.name || "", limit: +sh.limit || SHOE_LIMIT, runs: runs.length };
+  }
+  /** A new pair from today; the old one is kept in the list of past pairs with its miles. */
+  function newShoes(state, today, name) {
+    const cur = shoeMiles(state);
+    if (cur.miles > 0) {
+      const first = state.runs.filter(function (r) { return r.distanceMi; }).map(function (r) { return r.date; }).sort()[0];
+      (state.shoesPast = state.shoesPast || []).push({ name: cur.name, since: cur.since || first || today, until: today, miles: cur.miles });
+    }
+    state.shoes = { since: today, before: 0, name: name || "", limit: cur.limit, skip: state.runs.filter(function (r) { return r.date === today && r.distanceMi; }).length };
+  }
+  /** The plan's miles from day a to day b, both included. */
+  function plannedMiles(a, b) {
+    let m = 0;
+    for (let i = Math.max(0, a); i <= Math.min(b, TOTAL_DAYS - 1); i++) { const d = planDay(i); if (d.run && d.run.miles) m += d.run.miles; }
+    return Math.round(m * 10) / 10;
+  }
+
+  // ------------------------------------------------------------ personal records
+  /** The person's bests, each with its date: the best set of every exercise done (most reps, or the longest hold), each
+      checkpoint test's best (the wall test's smallest gap, from every wall measurement), and running's: the fastest mile
+      test, the fastest run of 3 miles or more, the longest run by distance and by time, the most miles in a plan week,
+      the half-marathon trial and the marathon. */
+  function personalRecords(state) {
+    const better = function (a, b, lower) { return !b || (lower ? a < b : a > b); };
+    const sets = {};
+    state.history.forEach(function (h) {
+      h.items.forEach(function (it) {
+        const top = (it.sets || []).reduce(function (m, v) { return Math.max(m, v || 0); }, 0);
+        if (top > 0 && (!sets[it.key] || top > sets[it.key].best)) {
+          sets[it.key] = { key: it.key, name: it.name, unit: it.unit, best: top, date: h.date, group: LEVELS[it.key] ? LEVELS[it.key].group : null };
+        }
+      });
+    });
+    const tests = [];
+    GROUP_ORDER.forEach(function (g) {
+      TESTS[g].forEach(function (test) {
+        let best = null;
+        const lower = test.type === "measure";
+        const seen = test.id === "wall" ? (state.wall || []).map(function (x) { return { v: x.cm, date: x.date }; })
+          : state.tests.filter(function (t) { return t.results && t.results[test.id] != null; }).map(function (t) { return { v: t.results[test.id], date: t.date }; });
+        seen.forEach(function (x) { if (better(x.v, best && best.value, lower)) best = { value: x.v, date: x.date }; });
+        if (best) tests.push({ id: test.id, group: g, label: test.label, unit: test.unit, lower: lower, value: best.value, date: best.date });
+      });
+    });
+    const run = {};
+    const keep = function (name, r, v, lower) { if (v && better(v, run[name] && run[name].value, lower)) run[name] = { value: v, date: r.date, week: r.week }; };
+    const weeks = {};
+    state.runs.forEach(function (r) {
+      const kind = r.idx != null ? runKind(planDay(r.idx).run) : null;
+      if (r.test) keep("mile", r, r.durationSec, true);
+      else {
+        if (r.distanceMi >= 3 && r.paceSec) keep("pace3", r, r.paceSec, true);
+        keep("time", r, r.durationSec, false);
+      }
+      keep("distance", r, r.distanceMi, false);
+      if (kind === "half") keep("half", r, r.durationSec, true);
+      if (kind === "race") keep("marathon", r, r.durationSec, true);
+      if (r.week && r.distanceMi) weeks[r.week] = (weeks[r.week] || 0) + r.distanceMi;
+    });
+    Object.keys(weeks).forEach(function (w) {
+      const v = Math.round(weeks[w] * 10) / 10;
+      if (better(v, run.week && run.week.value, false)) run.week = { value: v, week: +w };
+    });
+    return { sets: Object.keys(sets).map(function (k) { return sets[k]; }), tests: tests, run: run };
+  }
+
+  // Race times, predicted with Riegel's formula, T2 = T1 x (D2 / D1)^1.06, from the half-marathon trial (week 31) once it
+  // is run, else the latest mile test. The formula assumes training for the longer race; first marathons tend to come
+  // out slower, the more so from a short test, so the marathon is a range: exponents 1.06 to 1.10 from the mile, 1.06 to
+  // 1.15 from the half.
+  const RACES = [["5K", 3.10686], ["10K", 6.21371], ["Half marathon", 13.1094], ["Marathon", 26.2188]];
+  function predictRaces(state) {
+    const half = state.runs.filter(function (r) { return r.idx != null && runKind(planDay(r.idx).run) === "half" && r.durationSec; }).pop();
+    const tests = runFacts(state, 0).tests, mile = tests[tests.length - 1];
+    if (!half && !mile) return null;
+    const src = half ? { from: "half", date: half.date, week: half.week, sec: half.durationSec, miles: half.distanceMi && half.distanceMi > 12.5 && half.distanceMi < 14 ? half.distanceMi : 13.1094 }
+      : { from: "mile", date: mile.date, week: mile.week, sec: mile.sec, miles: 1 };
+    const slow = half ? 1.15 : 1.10;
+    src.races = RACES.map(function (r) {
+      const out = { name: r[0], miles: r[1], sec: Math.round(src.sec * Math.pow(r[1] / src.miles, 1.06)) };
+      if (r[0] === "Marathon") out.slow = Math.round(src.sec * Math.pow(r[1] / src.miles, slow));
+      return out;
+    });
+    return src;
+  }
+  /** A race-day plan for a marathon target time, in the workbook's words ("start slower than you think ... run the
+      first half with your head, the second with your heart"): the first 3 miles 15 s a mile slower than the target
+      pace, the rest at the pace that still makes the target; clock times at the usual markers; and carbs every 40
+      minutes (the workbook says every 30 to 45, as practised), each with the mile it falls near. */
+  function racePlan(targetSec) {
+    const MI = 26.2188, pace = targetSec / MI, start = pace + 15, rest = (targetSec - 3 * start) / (MI - 3);
+    const at = function (m) { return Math.round(m <= 3 ? m * start : 3 * start + (m - 3) * rest); };
+    const mileAt = function (sec) { return sec <= 3 * start ? sec / start : 3 + (sec - 3 * start) / rest; };
+    const splits = [[3, "Mile 3"], [5, "Mile 5"], [10, "Mile 10"], [MI / 2, "Halfway"], [15, "Mile 15"], [20, "Mile 20"], [MI, "Finish"]].map(function (x) {
+      return { mi: x[0], label: x[1], at: at(x[0]) };
+    });
+    const fuel = [];
+    for (let s = 40 * 60; s < targetSec - 15 * 60; s += 40 * 60) fuel.push({ at: s, mi: Math.round(mileAt(s) * 10) / 10 });
+    return { target: targetSec, pace: Math.round(pace), start: Math.round(start), rest: Math.round(rest), splits: splits, fuel: fuel };
+  }
   function fmtClock(sec) {
     sec = Math.max(0, Math.round(sec));
     const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
@@ -581,24 +826,309 @@
     const miles = runs.reduce(function (t, r) { return t + (r.distanceMi || 0); }, 0);
     const longest = runs.reduce(function (t, r) { return Math.max(t, r.distanceMi || 0); }, 0);
     let shorts = 0;
+    const felt = [];   // "How hard was it?", 1 to 10, where the person answered it
     state.history.forEach(function (h) {
-      if (Math.floor(h.idx / 7) + 1 === w) h.items.forEach(function (it) { if (it.result === "short") shorts++; });
+      if (h.idx == null || Math.floor(h.idx / 7) + 1 !== w) return;
+      h.items.forEach(function (it) { if (it.result === "short") shorts++; });
+      if (h.effort) felt.push(h.effort);
     });
-    return { w: w, done: done, total: total, miles: miles, longest: longest, shorts: shorts, planned: WB.weeks[w - 1].miles };
+    runs.forEach(function (r) { if (r.effort) felt.push(r.effort); });
+    const effort = felt.length ? Math.round(felt.reduce(function (t, v) { return t + v; }, 0) / felt.length * 10) / 10 : null;
+    return { w: w, done: done, total: total, miles: miles, longest: longest, shorts: shorts, planned: WB.weeks[w - 1].miles, effort: effort, rated: felt.length };
+  }
+
+  // ------------------------------------------------------------ training load
+  // How much training: each workout's or run's minutes times how hard it felt (the person's own 1 to 10, "How hard was
+  // it?"; a 5 where there is no answer). This is the session-effort measure coaches use. What matters is the change: far
+  // more in the last 7 days than in a usual week of the 3 weeks before is when aches and injuries tend to start (catching
+  // up on missed days, or coming back after a break). Following the plan as written, a week is 0.76 to 1.31 times the
+  // usual (cutback weeks are the low ones, race week the high one).
+  const LOAD_EFFORT = 5;
+  function sessionLoads(state) {
+    const out = [];
+    state.history.forEach(function (h) {
+      if (!h.date) return;
+      const min = h.activeSec ? h.activeSec / 60 : h.minutes || 30;
+      out.push({ date: h.date, kind: "strength", min: min, effort: h.effort || null, load: min * (h.effort || LOAD_EFFORT) });
+    });
+    state.runs.forEach(function (r) {
+      if (!r.date) return;
+      const min = r.durationSec ? r.durationSec / 60 : r.distanceMi ? r.distanceMi * (r.paceSec ? r.paceSec / 60 : 12) : 30;
+      out.push({ date: r.date, kind: "run", min: min, effort: r.effort || null, load: min * (r.effort || LOAD_EFFORT) });
+    });
+    return out;
+  }
+  function loadIn(loads, from, to) { return loads.reduce(function (t, x) { return x.date >= from && x.date <= to ? t + x.load : t; }, 0); }
+  /** The last 7 days (to day t) against a usual week, the average of the 3 weeks before: { week, usual, ratio, level }.
+      level: "none" (nothing yet), "baseline" (under 4 weeks of training to compare with; daysLeft), "break" (little
+      or nothing in the 3 weeks before), "low" (under 0.8), "steady", "high" (over 1.3) or "jump" (over 1.5). */
+  function trainingLoad(state, t) {
+    const loads = sessionLoads(state);
+    const week = loadIn(loads, addDays(t, -6), t), usual = loadIn(loads, addDays(t, -27), addDays(t, -7)) / 3;
+    const first = loads.reduce(function (m, x) { return x.date <= t && (!m || x.date < m) ? x.date : m; }, null);
+    const out = { week: Math.round(week), usual: Math.round(usual), ratio: null, level: "none", rated: loads.filter(function (x) { return x.effort && x.date >= addDays(t, -6) && x.date <= t; }).length,
+      sessions: loads.filter(function (x) { return x.date >= addDays(t, -6) && x.date <= t; }).length };
+    if (!first) return out;
+    const days = daysBetween(first, t);
+    if (days < 27) { out.level = "baseline"; out.daysLeft = 27 - days; return out; }
+    if (usual < 30) { out.level = week > 0 ? "break" : "none"; return out; }
+    out.ratio = Math.round(week / usual * 100) / 100;
+    out.level = out.ratio > 1.5 ? "jump" : out.ratio > 1.3 ? "high" : out.ratio < 0.8 ? "low" : "steady";
+    return out;
+  }
+  /** Back after a break: two weeks or more with no workout or run, and today is the first day back or within a week
+      of it. (A plan with only Sundays off never has such a gap; the start of the plan is not a return.) */
+  function backAfterBreak(state, t) {
+    const dates = sessionLoads(state).map(function (x) { return x.date; }).filter(function (d) { return d < t; }).sort();
+    if (!dates.length) return false;
+    if (daysBetween(dates[dates.length - 1], t) >= 14) return true;
+    for (let i = dates.length - 1; i > 0 && daysBetween(dates[i], t) <= 7; i--) {
+      if (daysBetween(dates[i - 1], dates[i]) >= 14) return true;
+    }
+    return false;
+  }
+  /** Each plan week's load (Monday to Sunday), weeks a to b: [{ w, load, sessions }]. */
+  function weeklyLoads(state, a, b) {
+    const loads = sessionLoads(state), out = [];
+    for (let w = a; w <= b; w++) {
+      const from = addDays(WB.start, (w - 1) * 7), to = addDays(from, 6);
+      out.push({ w: w, load: Math.round(loadIn(loads, from, to)), sessions: loads.filter(function (x) { return x.date >= from && x.date <= to; }).length });
+    }
+    return out;
+  }
+
+  /** The bests of plan week w, for Sunday's review: each exercise whose best set beat every set in the weeks before,
+      and running's longest run, fastest mile and most miles in a week when they beat the weeks before. A first time is
+      not a best (there is nothing to beat). [{ name, text }] */
+  function weekBests(state, w) {
+    const weekOf = function (idx) { return Math.floor(idx / 7) + 1; }, before = {}, inWeek = {}, out = [];
+    state.history.forEach(function (h) {
+      if (h.idx == null) return;
+      const hw = weekOf(h.idx);
+      h.items.forEach(function (it) {
+        const top = (it.sets || []).reduce(function (m, v) { return Math.max(m, v || 0); }, 0);
+        if (!top) return;
+        if (hw < w) before[it.key] = Math.max(before[it.key] || 0, top);
+        else if (hw === w && (!inWeek[it.key] || top > inWeek[it.key].v)) inWeek[it.key] = { v: top, name: it.name, unit: it.unit };
+      });
+    });
+    Object.keys(inWeek).forEach(function (k) { if (before[k] != null && inWeek[k].v > before[k]) out.push({ name: inWeek[k].name, text: fmtDose(inWeek[k].v, inWeek[k].unit) }); });
+    const runsIn = state.runs.filter(function (r) { return r.week === w; }), runsBefore = state.runs.filter(function (r) { return r.week && r.week < w; });
+    const longest = function (rs) { return rs.reduce(function (m, r) { return Math.max(m, r.distanceMi || 0); }, 0); };
+    const mile = function (rs) { return rs.reduce(function (m, r) { return r.test && r.durationSec ? Math.min(m, r.durationSec) : m; }, Infinity); };
+    const miles = {};
+    state.runs.forEach(function (r) { if (r.week && r.distanceMi) miles[r.week] = (miles[r.week] || 0) + r.distanceMi; });
+    const most = Object.keys(miles).filter(function (k) { return +k < w; }).reduce(function (m, k) { return Math.max(m, miles[k]); }, 0);
+    if (runsBefore.length && longest(runsIn) > longest(runsBefore) && longest(runsIn) > 1) out.push({ name: "Longest run", text: (Math.round(longest(runsIn) * 10) / 10) + " mi" });
+    if (mile(runsBefore) < Infinity && mile(runsIn) < mile(runsBefore)) out.push({ name: "Fastest mile", text: fmtClock(mile(runsIn)) });
+    if (most > 0 && (miles[w] || 0) > most) out.push({ name: "Most miles in a week", text: (Math.round(miles[w] * 10) / 10) + " mi" });
+    return out;
   }
 
   function fmtDose(n, unit) {
     return { reps: n + " reps", side: n + " / side", sec: n + " s", sec_side: n + " s / side" }[unit] || String(n);
   }
 
+  // ------------------------------------------------------------ the run timer: the day's run as timed steps
+  // Read from the workbook's own words for that run, so it follows the plan. A step: { k: "warm" | "run" | "walk" |
+  // "cool" | "hard" | "easy" | "mile" | "down", sec (null: it lasts until Next is tapped), est (seconds, for the progress
+  // bar), label, sub, round, rounds }. Runs set by distance alone (easy, long, tempo, marathon pace) have none: MapMyRun
+  // measures those. The last walk of a run/walk joins the cool-down (it is all walking).
+  function milesSay(x) {
+    const one = { "0.5": "half a mile", "1": "a mile", "1.5": "a mile and a half" };
+    const word = ["", "one", "two", "three", "four", "five", "six", "seven", "eight"];
+    return String(x).split("-").map(function (v) {
+      if (one[v]) return one[v];
+      const n = Math.floor(+v), half = +v - n === 0.5;
+      return word[n] ? word[n] + (half ? " and a half" : "") + " miles" : v + " miles";
+    }).join(" to ");
+  }
+  function runSteps(run) {
+    if (!run || !run.detail) return null;
+    const d = run.detail, steps = [];
+    let m;
+    const cool = /Walk (\d+) min to cool down/i.exec(d), coolSec = cool ? +cool[1] * 60 : 0;
+    if ((m = /(\d+)-min brisk walk warm-up, then (\d+) rounds of (\d+) min easy running \+ (\d+) min walking/i.exec(d))) {
+      const n = +m[2], runSec = +m[3] * 60, walkSec = +m[4] * 60;
+      steps.push({ k: "warm", sec: +m[1] * 60, label: "Warm up", sub: "Brisk walk" });
+      for (let r = 1; r <= n; r++) {
+        steps.push({ k: "run", sec: runSec, label: "Run", sub: "Easy: you can talk", round: r, rounds: n });
+        if (r < n) steps.push({ k: "walk", sec: walkSec, label: "Walk", sub: "Round " + r + " of " + n, round: r, rounds: n });
+      }
+      steps.push({ k: "cool", sec: walkSec + coolSec, label: "Cool down", sub: "Walk" });
+      return { kind: "walkrun", steps: steps, measure: { from: 1, to: steps.length - 1, extra: walkSec } };
+    }
+    if ((m = /(\d+)-min brisk walk, then run (\d+) minutes without stopping/i.exec(d))) {
+      steps.push({ k: "warm", sec: +m[1] * 60, label: "Warm up", sub: "Brisk walk" },
+        { k: "run", sec: +m[2] * 60, label: "Run", sub: "Easy, without stopping" }, { k: "cool", sec: coolSec || 300, label: "Cool down", sub: "Walk" });
+      return { kind: "continuous", steps: steps, measure: { from: 1, to: 2 } };
+    }
+    if (run.test && (m = /(\d+)-min easy warm-up/i.exec(d))) {
+      const c = /Cool down (\d+) min/i.exec(d);
+      steps.push({ k: "warm", sec: +m[1] * 60, label: "Warm up", sub: "Easy walk or jog, with 4 strides near the end", say: "Warm up, " + m[1] + " minutes: an easy walk or jog, with 4 strides near the end." },
+        { k: "mile", sec: null, est: 600, label: "Mile", sub: "As fast as you can hold evenly. Tap Done at one mile." },
+        { k: "cool", sec: c ? +c[1] * 60 : 600, label: "Cool down", sub: "Easy" });
+      return { kind: "test", steps: steps, mile: 1 };
+    }
+    // timed intervals: "4 x 400 m (or 2 min) at hard effort with 2 min easy jog/walk between"
+    if ((m = /(\d+) x (\d+) m(?: \(or (\d+) min\))? at ([^,]+?) effort with (\d+) min (?:easy )?(jog\/walk|jog) between/i.exec(d))) {
+      const n = +m[1], hardSec = (m[3] ? +m[3] : +m[2] / 200) * 60, easySec = +m[5] * 60, effort = m[4];
+      const w = /^(\d+(?:\.\d+)?) mi easy/i.exec(d), c = /(\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?) mi easy(?: cool-down)?\.?(?: About| *$)/i.exec(d);
+      steps.push({ k: "warm", sec: null, est: 720, label: "Warm up", sub: (w ? w[1] : "1") + " mi easy. Tap Next when done.", say: "Warm up: " + milesSay(w ? w[1] : "1") + ", easy. Tap Next when you are done." });
+      for (let r = 1; r <= n; r++) {
+        steps.push({ k: "hard", sec: hardSec, label: effort === "hard" ? "Hard" : "Fast", sub: effort.charAt(0).toUpperCase() + effort.slice(1) + " effort · " + r + " of " + n, round: r, rounds: n });
+        if (r < n) steps.push({ k: "easy", sec: easySec, label: "Easy", sub: m[6] === "jog" ? "Easy jog" : "Easy jog or walk", round: r, rounds: n });
+      }
+      steps.push({ k: "cool", sec: null, est: 480, label: "Cool down", sub: (c ? c[1] : "0.5") + " mi easy. Tap Done when done.", say: "Cool down: " + milesSay(c ? c[1] : "0.5") + ", easy. Tap Done when you finish." });
+      return { kind: "intervals", steps: steps };
+    }
+    // tempo and marathon-pace runs: "1 mi easy, 2 mi at goal marathon pace (steady, controlled), 0.5 mi easy". Set by
+    // distance, so each part ends with a tap (MapMyRun says the miles); its time, and so its pace, is kept
+    if ((m = /^(\d+(?:\.\d+)?) mi easy, (\d+(?:\.\d+)?) mi at (tempo|goal marathon pace)(?:\s*\([^)]*\))?, (\d+(?:\.\d+)?) mi easy/i.exec(d))) {
+      const a = +m[1], b = +m[2], c = +m[4], tempo = /tempo/i.test(m[3]);
+      steps.push({ k: "warm", sec: null, miles: a, est: a * 660, label: "Easy", sub: a + " mi easy. Tap Next at the end of it.",
+        say: "Easy for " + milesSay(a) + ". Tap Next at the end of it." });
+      steps.push({ k: "hard", sec: null, miles: b, est: b * 600, pace: tempo ? "tempo" : "marathon", label: tempo ? "Tempo" : "Marathon pace",
+        sub: (tempo ? "Comfortably hard: a few words at a time" : "Steady and controlled") + ", " + b + " mi. Tap Next at the end of it.",
+        say: (tempo ? "Tempo for " + milesSay(b) + ": comfortably hard, a few words at a time." : "Marathon pace for " + milesSay(b) + ": steady and controlled.") + " Tap Next at the end of it." });
+      steps.push({ k: "cool", sec: null, miles: c, est: c * 660, label: "Cool down", sub: c + " mi easy. Tap Done when done.",
+        say: "Cool down: " + milesSay(c) + ", easy. Tap Done when you finish." });
+      return { kind: tempo ? "tempo" : "pace", steps: steps, miles: a + b + c };
+    }
+    // hill repeats: "4 x 30 sec uphill at hard effort, walk/jog back down"
+    if ((m = /(\d+) x (\d+) sec uphill at hard effort, walk\/jog back down/i.exec(d))) {
+      const n = +m[1];
+      steps.push({ k: "warm", sec: null, est: 720, label: "Warm up", sub: "1 mi easy to a moderate hill. Tap Next at the bottom.", say: "Warm up: an easy mile to a moderate hill. Tap Next at the bottom of it." });
+      for (let r = 1; r <= n; r++) {
+        steps.push({ k: "hard", sec: +m[2], label: "Uphill", sub: "Hard effort · " + r + " of " + n, round: r, rounds: n });
+        if (r < n) steps.push({ k: "down", sec: null, est: 90, label: "Back down", sub: "Walk or jog down. Tap Next at the bottom.", round: r, rounds: n });
+      }
+      steps.push({ k: "cool", sec: null, est: 720, label: "Cool down", sub: "1 mi easy home. Tap Done when home.", say: "Cool down: an easy mile home. Tap Done when you are home." });
+      return { kind: "hills", steps: steps };
+    }
+    return null;
+  }
+  /** Where a run timer is now: kept by the clock, so a locked screen or a reopened app finds the right step. t: { i, stepStart,
+      startedAt, pausedAt, pausedMs } (stepStart: active ms at which step i began). Timed steps run on by themselves;
+      an untimed one waits for timerNext. */
+  function timerAt(t, steps, now) {
+    const active = Math.max(0, (t.pausedAt || now) - t.startedAt - (t.pausedMs || 0));
+    let i = t.i || 0, start = t.stepStart || 0;
+    while (i < steps.length && steps[i].sec != null && active - start >= steps[i].sec * 1000) { start += steps[i].sec * 1000; i++; }
+    const s = steps[i];
+    return { i: i, stepStart: start, active: active, inStep: active - start, done: i >= steps.length,
+      left: s && s.sec != null ? s.sec * 1000 - (active - start) : null };
+  }
+  /** The current step done by a tap: an untimed one ends, or a timed one is cut short. Each step's own time is kept
+      (t.took[i], ms), so the mile's time is known. */
+  function timerNext(t, steps, now) {
+    const at = timerAt(t, steps, now);
+    if (at.done) return at;
+    t.took = t.took || {};
+    // timed steps passed by the clock: their full time
+    for (let j = t.i || 0; j < at.i; j++) if (t.took[j] == null) t.took[j] = steps[j].sec * 1000;
+    t.took[at.i] = at.inStep;
+    t.i = at.i + 1; t.stepStart = at.active;
+    return timerAt(t, steps, now);
+  }
+  function timerPause(t, now) { if (!t.pausedAt) t.pausedAt = now; }
+  function timerResume(t, now) { if (t.pausedAt) { t.pausedMs = (t.pausedMs || 0) + (now - t.pausedAt); t.pausedAt = null; } }
+  /** How far through, 0 to 1, untimed steps counted at their estimate (an untimed step under way counts as half done
+      once past its estimate). */
+  function timerProgress(steps, at) {
+    let all = 0, done = 0;
+    steps.forEach(function (s, j) {
+      const len = (s.sec != null ? s.sec : s.est || 60) * 1000;
+      all += len;
+      if (j < at.i) done += len;
+      else if (j === at.i) done += s.sec != null ? Math.min(len, at.inStep) : Math.min(len * 0.9, at.inStep);
+    });
+    return all ? Math.min(1, done / all) : 0;
+  }
+
+  // ------------------------------------------------------------ reminders as a calendar file (iCalendar, RFC 5545)
+  // A web app cannot remind anyone while it is closed; the phone's Calendar can. opts: { now: Date, train, snack,
+  // review: "HH:MM" or null (off), minutes: the usual workout's length }. Each reminder is ONE repeating event up to the
+  // race, so one tap ("Delete All Future Events") removes it, and it never goes stale when workouts are held: it says
+  // only that it is time, and the app says what is next. Times are floating (the phone's own clock, wherever it is).
+  // Each kind keeps the same UID, so a file made again can replace the old one where the Calendar matches them.
+  const REMINDERS = {
+    train: { days: "MO,TU,WE,TH,FR,SA", title: "Training", text: "Time for today's training. Open the app for today's workout or run; a missed one waits for you there." },
+    snack: { days: null, title: "Posture snack (2 min)", text: "Chin tucks, the doorway chest stretch and wall angels. It is on Today in the app.", minutes: 5 },
+    review: { days: "SU", title: "Weekly review and backup", text: "The week's review is on Today. Then back up your records (Settings, Back up records): they are only on your phone.", minutes: 10 },
+  };
+  function icsText(s) { return String(s).replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n"); }
+  // lines of more than 75 bytes are folded: CRLF and a space, never inside a character
+  function icsFold(line) {
+    let out = "", n = 0;
+    for (const ch of line) {
+      const cp = ch.codePointAt(0), b = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      if (n + b > 75) { out += "\r\n "; n = 1; }
+      out += ch; n += b;
+    }
+    return out;
+  }
+  function icsDay(s) { return s.replace(/-/g, ""); }
+  function icsClock(hm) { return hm.replace(":", "") + "00"; }
+  function icsAt(day, hm, plusMin) {      // a floating local date-time, minutes added
+    const p = hm.split(":"), d = toDate(day);
+    d.setHours(+p[0], +p[1] + (plusMin || 0), 0, 0);
+    return icsDay(fromDate(d)) + "T" + String(d.getHours()).padStart(2, "0") + String(d.getMinutes()).padStart(2, "0") + "00";
+  }
+  function icsUtc(d) { return d.toISOString().replace(/[-:]/g, "").replace(/\.\d+/, ""); }
+  const BYDAY = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+  function reminderIcs(opts) {
+    const now = opts.now || new Date();
+    const today = fromDate(now), last = addDays(WB.race, -1);
+    const stamp = icsUtc(now), seq = Math.max(0, Math.floor((now - Date.UTC(2026, 0, 1)) / 60000));
+    const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Calisthenics to Marathon//Reminders//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH"];
+    const alarm = function (trigger, text) { return ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + icsText(text), "TRIGGER:" + trigger, "END:VALARM"]; };
+    const made = [];
+    Object.keys(REMINDERS).forEach(function (kind) {
+      const hm = opts[kind], r = REMINDERS[kind];
+      if (!hm || !/^([01]\d|2[0-3]):[0-5]\d$/.test(hm)) return;
+      // the first day it applies: today if that time is still ahead, else the next; not before the plan starts
+      const ahead = now.getHours() * 60 + now.getMinutes() < +hm.slice(0, 2) * 60 + +hm.slice(3);
+      let day = ahead ? today : addDays(today, 1);
+      if (day < WB.start) day = WB.start;
+      for (let i = 0; i < 7 && r.days && r.days.split(",").indexOf(BYDAY[toDate(day).getDay()]) < 0; i++) day = addDays(day, 1);
+      if (day > last) return;
+      const mins = r.minutes || Math.max(10, Math.min(120, opts.minutes || 30));
+      lines.push("BEGIN:VEVENT", "UID:calisthenics-to-marathon-" + kind, "SEQUENCE:" + seq, "DTSTAMP:" + stamp,
+        "DTSTART:" + icsDay(day) + "T" + icsClock(hm), "DTEND:" + icsAt(day, hm, mins),
+        "RRULE:FREQ=" + (r.days ? "WEEKLY;BYDAY=" + r.days : "DAILY") + ";UNTIL=" + icsDay(last) + "T235959",
+        "SUMMARY:" + icsText(r.title), "DESCRIPTION:" + icsText(r.text), "TRANSP:TRANSPARENT");
+      Array.prototype.push.apply(lines, alarm("PT0S", r.title));
+      lines.push("END:VEVENT");
+      made.push(kind);
+    });
+    // race day itself: the whole day, with a reminder at 7 pm the evening before
+    if (today <= WB.race) {
+      const next = addDays(WB.race, 1);
+      lines.push("BEGIN:VEVENT", "UID:calisthenics-to-marathon-race", "SEQUENCE:" + seq, "DTSTAMP:" + stamp,
+        "DTSTART;VALUE=DATE:" + icsDay(WB.race), "DTEND;VALUE=DATE:" + icsDay(next), "SUMMARY:Marathon race day",
+        "DESCRIPTION:" + icsText("The day the whole year built up to. Lay out your kit the evening before, and good luck."), "TRANSP:TRANSPARENT");
+      Array.prototype.push.apply(lines, alarm("-PT5H", "Marathon tomorrow"));
+      lines.push("END:VEVENT");
+      made.push("race");
+    }
+    lines.push("END:VCALENDAR");
+    return { text: lines.map(icsFold).join("\r\n") + "\r\n", kinds: made };
+  }
+
   root.Engine = {
-    WB: WB, GROUPS: GROUPS, GROUP_ORDER: GROUP_ORDER, LEVELS: LEVELS, DAY_SLOTS: DAY_SLOTS, GROUP_BANDS: GROUP_BANDS, TESTS: TESTS, SNACK: SNACK,
+    WB: WB, GROUPS: GROUPS, GROUP_ORDER: GROUP_ORDER, LEVELS: LEVELS, DAY_SLOTS: DAY_SLOTS, GROUP_BANDS: GROUP_BANDS, TESTS: TESTS, SNACK: SNACK, MOBILITY: MOBILITY, AFTER_RUN: AFTER_RUN, guideMinutes: guideMinutes,
+    sessionLoads: sessionLoads, trainingLoad: trainingLoad, weeklyLoads: weeklyLoads, LOAD_EFFORT: LOAD_EFFORT, backAfterBreak: backAfterBreak, predictRaces: predictRaces, personalRecords: personalRecords, racePlan: racePlan, weekBests: weekBests,
+    shoeMiles: shoeMiles, newShoes: newShoes, plannedMiles: plannedMiles, SHOE_LIMIT: SHOE_LIMIT,
     PREP_ITEMS: PREP_ITEMS, WARMUP_S: WARMUP_S, CHANGEOVER: CHANGEOVER, TOTAL_DAYS: TOTAL_DAYS, RACE_IDX: RACE_IDX,
     toDate: toDate, fromDate: fromDate, addDays: addDays, daysBetween: daysBetween, isSunday: isSunday,
     newState: newState, planDay: planDay, isTraining: isTraining, isComplete: isComplete, queueHead: queueHead, canStart: canStart,
+    isLetGo: isLetGo, startFrom: startFrom, planCount: planCount,
     projection: projection, status: status, groupStatus: groupStatus, testsDue: testsDue, recordTest: recordTest, isUnlocked: isUnlocked,
-    goalOf: goalOf, isSec: isSec, pushGuard: pushGuard, reshuffle: reshuffle, buildWorkout: buildWorkout, setSeconds: setSeconds,
+    goalOf: goalOf, isSec: isSec, pushGuard: pushGuard, reshuffle: reshuffle, swapOptions: swapOptions, setSwap: setSwap, buildWorkout: buildWorkout, setSeconds: setSeconds, secondsPerRep: secondsPerRep,
     guideSeconds: guideSeconds, restAt: restAt, finishWorkout: finishWorkout, evaluateRun: evaluateRun, completeRun: completeRun,
-    weekSummary: weekSummary, fmtClock: fmtClock, fmtDose: fmtDose, makeRng: makeRng,
+    weekSummary: weekSummary, fmtClock: fmtClock, fmtDose: fmtDose, makeRng: makeRng, runKind: runKind, parseGoal: parseGoal, runFacts: runFacts,
+    reminderIcs: reminderIcs, REMINDERS: REMINDERS, icsFold: icsFold,
+    runSteps: runSteps, timerAt: timerAt, timerNext: timerNext, timerPause: timerPause, timerResume: timerResume, timerProgress: timerProgress,
   };
 })(window);

@@ -7,28 +7,52 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Calisthenics">
-<meta name="theme-color" content="#0f1412">
+<meta name="theme-color" content="#0b0f0e">
 <title>Calisthenics</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<!-- launch screens, dark like the app, for the two largest iPhone sizes (without one, iOS shows a blank screen while a Home Screen app starts) -->
+<link rel="apple-touch-startup-image" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="icons/launch-1320x2868.png">
+<link rel="apple-touch-startup-image" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="icons/launch-1290x2796.png">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div id="app"></div>
 <div id="session" hidden></div>
+<div id="runtimer" hidden></div>
 <div id="sheet" hidden></div>
 <div id="toast" hidden></div>
 <input id="shotInput" type="file" accept="image/*" hidden>
+<input id="photoInput" type="file" accept="image/*" hidden>
 <input id="restoreInput" type="file" hidden>
+<script src="js/errors.js"></script>
 <script src="js/data.js"></script>
 <script src="js/engine.js"></script>
 <script src="js/session.js"></script>
+<script src="js/poses.js"></script>
+<script src="js/anatomy.js"></script>
+<script src="js/figure.js"></script>
+<script src="js/figure3d.js"></script>
+<script src="js/body3d.js"></script>
 <script src="js/runread.js"></script>
 <script src="js/store.js"></script>
 <script src="js/cues.js"></script>
 <script src="js/app.js"></script>
 <script>
-if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  var hadOne = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register("sw.js");
+  // a new version was saved for offline use while the app was open: offer to switch to it (records are kept either way)
+  navigator.serviceWorker.addEventListener("controllerchange", function () {
+    if (!hadOne || document.getElementById("updateBar")) return;
+    var b = document.createElement("button");
+    b.id = "updateBar";
+    b.className = "updatebar";
+    b.textContent = "A new version of the app is ready. Tap to open it.";
+    b.onclick = function () { location.reload(); };
+    document.body.appendChild(b);
+  });
+}
 </script>
 </body>
 </html>
