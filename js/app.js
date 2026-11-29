@@ -3,7 +3,10 @@
   "use strict";
   const E = window.Engine, RUNNER = window.Session, WB = E.WB;
   let st = Store.load();
+  E.setAnchor(st.anchor);   // the plan laid from the person's own day 1, or the workbook's
   Cues.setSettings(st.settings);
+  /** The weekday a day of the plan's week falls on, by name: 0 its first day, 5 the long run, 6 the rest day. */
+  function wd(d) { return E.planWeekday(d); }
 
   const query = new URLSearchParams(location.search);
   function today() { return query.get("today") || E.fromDate(new Date()); }
@@ -61,6 +64,7 @@
   /** The figure on its light stage, with the switch between the person and the muscles the exercise works.
       tap: the stage opens the how-to sheet when touched. */
   function stage(key, tempo, tap, small, slow) {
+    if (E.isGym(key) && !hasFig(key)) return gymStage(key, tap, small);
     const on = !!st.settings.muscles && !small, inner = small && hasFig(key) ? '<span class="anim" data-anim="' + esc(key) + '" data-look=""></span>' : figMove(key, tempo);
     const called = esc(WB.exercises[key] ? WB.exercises[key].name : "Exercise");
     let h = '<div class="stage' + (small ? " sm" : "") + '">' + (tap ? '<button class="stage-fig" data-a="howto" data-key="' + esc(key) + '" aria-label="' + called + ': how to do it">' + inner + "</button>"
@@ -75,9 +79,16 @@
     if (slow && hasFig(key) && FIG.moving()) h += '<button class="stage-chip speed' + (ui.slow ? " on" : "") + '" data-a="slowmo" aria-pressed="' + !!ui.slow + '">&frac12; speed</button>';
     return h + "</div>";
   }
+  /** A long list's first three items, and a button for the rest (what's new after an update fills a phone's screen). */
+  function firstOf(items) {
+    const all = items.split(/(?=<li>)/);
+    if (all.length <= 4 || ui.introMore) return all.join("");
+    return all.slice(0, 3).join("") + '<li class="more"><button class="link" data-a="introMore">Show ' + (all.length - 3) + " more</button></li>";
+  }
   /** Whether figures are the chosen 3D person now (they are the drawing until it has loaded). */
   function real3d() { return !!(B3 && B3.ready && B3.ready()); }
   function thumb(key) {
+    if (E.isGym(key) && !hasFig(key)) return '<span class="thumb gthumb">' + gymIcon(key) + "</span>";
     if (hasFig(key) && real3d()) return '<span class="thumb"><canvas data-still="' + esc(key) + '" data-tight></canvas></span>';
     if (hasFig(key) && B3 && B3.waiting && B3.waiting()) return '<span class="thumb"></span>';
     if (hasFig(key)) return '<span class="thumb">' + FIG.still(key, 0, { plain: true }) + "</span>";
@@ -138,7 +149,7 @@
     box.dataset.locked = opts && opts.locked ? "1" : "";
     fillFigs();
   }
-  function closeSheet() { const box = $("#sheet"); box.hidden = true; box.innerHTML = ""; ui.slow = false; }
+  function closeSheet() { const box = $("#sheet"); box.hidden = true; box.innerHTML = ""; ui.slow = false; ui.goalEdit = null; ui.gymEdit = null; }
 
   // ------------------------------------------------------------ tabs
   const ICONS = {
@@ -153,6 +164,7 @@
     }).join("") + "</nav>";
   }
   function render() {
+    if ($("#tlock") && $("#runtimer").hidden) hideLock();   // a lock outlives no run timer
     const views = { today: viewToday, calendar: viewCalendar, progress: viewProgress, settings: viewSettings };
     $("#app").innerHTML = views[ui.tab]() + tabsHtml();
     fillFigs();
@@ -203,9 +215,10 @@
   const DASH = '<svg viewBox="0 0 16 16"><path d="M4 8h8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>';
   const CHECK = '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const FLAME = '<svg viewBox="0 0 20 20"><path d="M10 1.5c.6 3-1.2 4.300-2.600 6C6 9.200 5 10.800 5 12.800 5 15.700 7.200 18 10 18s5-2.300 5-5.200c0-1.500-.5-2.800-1.300-4-.4 1-1 1.600-1.900 1.900.5-3.200-.4-6.400-1.800-9.200z" fill="currentColor"/></svg>';
-  /** The plan's week around today, Monday first: what was done, what was missed, what is still to come. */
+  /** The plan's week around today, from its first day (Monday in the workbook's calendar): what was done, what was missed,
+      what is still to come. */
   function weekStrip(t, by) {
-    const mon = E.addDays(t, -((E.toDate(t).getDay() + 6) % 7));
+    const mon = E.addDays(t, -(((E.daysBetween(WB.start, t) % 7) + 7) % 7));
     let h = '<div class="week">';
     for (let i = 0; i < 7; i++) {
       const d = E.addDays(mon, i), off = E.daysBetween(WB.start, d), inPlan = off >= 0 && off < E.TOTAL_DAYS;
@@ -215,7 +228,7 @@
       else if (d < t && inPlan && E.isLetGo(st, off)) { cls = "gone"; word = ", before your start"; }
       else if (d < t && inPlan) { cls = "miss"; word = ", missed"; }
       if (d === t) cls += " today";
-      h += '<button class="wd ' + cls + '" data-a="day" data-v="' + d + '" aria-label="' + dateLong(d) + word + '"><span>' + "MTWTFSS".charAt(i) + "</span><i>" + mark + "</i></button>";
+      h += '<button class="wd ' + cls + '" data-a="day" data-v="' + d + '" aria-label="' + dateLong(d) + word + '"><span>' + "SMTWTFS".charAt(E.toDate(d).getDay()) + "</span><i>" + mark + "</i></button>";
     }
     return h + "</div>";
   }
@@ -223,7 +236,7 @@
   // A preview build (tools/make_preview.py) sets window.CAL_PREVIEW. It says so on Today, and can fill the app with
   // sample records, marked as such, so every screen has something to show. The real site never sets it.
   const PREVIEW = window.CAL_PREVIEW || null;
-  const INTRO = 8; // raise this when there is something new worth telling people about once
+  const INTRO = 9; // raise this when there is something new worth telling people about once (9: what came after the 2026-11-28 publish)
   function adopt(fresh) {
     fresh.settings = Object.assign(fresh.settings, st.settings);
     fresh.previewSeen = true;
@@ -244,39 +257,66 @@
     const late = s.daysLate;
     return '<button class="banner held" data-a="tab" data-v="calendar"><b>' + plural(s.behind, "workout") + " behind</b>" +
       (late ? "At one a day you'd reach the marathon workout on " + dateFull(s.projection.raceProjected) + ", " + plural(late, "day") + " after race day. " +
-        (big ? "This week was already big, so catch up one a day." : "Two in a day or a Sunday wins days back.") : "Still on course for race day.") + "</button>";
+        (big ? "This week was already big, so catch up one a day." : "Two in a day or a " + wd(6) + " wins days back.") : "Still on course for race day.") + "</button>" +
+      (s.heldFrom ? '<button class="fixlink" data-a="shiftAsk">Rather go on from today? Move your plan</button>' : "");
   }
-  /** When the oldest held workout is from before this week: start the plan from this week's Monday instead, letting
-      go of the ones before it (the user asked for this on 2026-11-27; until then every missed workout was held). */
-  function startFromCard(t, s) {
-    // once only: the user agreed to a one-time start from this week; after it, missed workouts are held again, their rule
-    if (st.from || !s.started || s.head == null || t > WB.race) return "";
-    const mon = E.addDays(t, -((E.toDate(t).getDay() + 6) % 7)), monIdx = E.daysBetween(WB.start, mon);
-    if (monIdx <= (st.from || 0) || s.head >= monIdx || st.fromAsked === mon) return "";
-    let n = 0;
-    for (let i = s.head; i < monIdx; i++) if (E.isTraining(i) && !E.isComplete(st, i)) n++;
-    return '<div class="card"><div class="eyebrow held">Held from before this week</div><h3>Start from this week instead?</h3>' +
-      '<p class="small" style="margin-bottom:10px">Let go of the ' + plural(n, "workout") + " held from before " + dateLong(mon) + " and start the plan from that Monday, week " +
-      (Math.floor(monIdx / 7) + 1) + ". Your goals, tiers and records stay as they are. The marathon stays on " + dateFull(WB.race) + ".</p>" +
-      '<div class="stack"><button class="btn primary" data-a="startFrom" data-v="' + mon + '">Start from ' + dateLong(mon) + '</button><button class="btn ghost" data-a="startFromNo" data-v="' + mon + '">Keep them held</button></div></div>';
+  /** The plan week the person's plan started from (1, or later after "Start from"): weekly charts begin there, so
+      weeks let go are not drawn as empty ones. */
+  function firstWeek() { return st.from ? Math.floor(st.from / 7) + 1 : 1; }
+  /** The plan finished: the marathon's time when it was run, and the year in numbers. */
+  function finishCard() {
+    const race = st.runs.filter(function (r) { return r.race || (r.idx != null && E.runKind(E.planDay(r.idx).run) === "race"); }).pop();
+    const miles = st.runs.reduce(function (t, r) { return t + (r.distanceMi || 0); }, 0);
+    const secs = st.history.reduce(function (t, h) { return t + (h.activeSec || 0); }, 0) + st.runs.reduce(function (t, r) { return t + (r.durationSec || 0); }, 0);
+    const tiers = E.GROUP_ORDER.reduce(function (t, g) { return t + (st.tiers[g] - 1); }, 0), streak = bestStreak(), pr = E.personalRecords(st);
+    let html = '<div class="card hero"><div class="eyebrow good">Plan complete</div><h2>' + (race ? "You ran the marathon" : "52 weeks. All done.") + "</h2>";
+    if (race && race.durationSec) html += '<div class="finishtime">' + E.fmtClock(race.durationSec) + "</div>" + '<p class="small" style="margin-bottom:8px">' + dateFull(race.date) + (race.distanceMi ? ", " + race.distanceMi + " mi" : "") + ".</p>";
+    html += '<div class="listrow"><span>Workouts done</span><span>' + st.history.length + "</span></div>" +
+      '<div class="listrow"><span>Miles run</span><span>' + Math.round(miles).toLocaleString("en-US") + "</span></div>" +
+      (secs ? '<div class="listrow"><span>Hours of training</span><span>' + Math.round(secs / 3600) + "</span></div>" : "") +
+      (pr.run.mile ? '<div class="listrow"><span>Fastest mile</span><span>' + E.fmtClock(pr.run.mile.value) + "</span></div>" : "") +
+      (streak.days > 1 ? '<div class="listrow"><span>Most days in a row</span><span>' + streak.days + "</span></div>" : "") +
+      (tiers ? '<div class="listrow"><span>Tiers climbed</span><span>' + tiers + "</span></div>" : "") +
+      '<p class="small" style="margin-top:8px">Every workout in the plan is finished. Recover first: easy walks, sleep, mobility. The posture snack still keeps your shoulders back, ' +
+      "and Progress keeps every record.</p></div>";
+    return html;
+  }
+  /** Nothing recorded yet: a first open (a new phone, or the plan begun late). */
+  function fresh() {
+    return !st.history.length && !st.runs.length && !Object.keys(st.done).length && !st.tests.length && !st.wall.length &&
+      !(st.photos || []).length && !(st.body || []).length && !Object.keys(st.snacks).length && !Object.keys(st.extras || {}).length;
+  }
+  /** A start chosen for a coming Monday, with nothing done yet: that Monday's date, else null. */
+  function pendingStart(t) { return st.from != null && !Object.keys(st.done).length && E.planDay(st.from).date > t ? E.planDay(st.from).date : null; }
+  /** A first open, nothing recorded and no plan laid yet: when does it start? Day 1 can be today or any day picked (the
+      plan's weeks then begin on that weekday), and the marathon is 52 weeks on, or its date is picked and the plan fits. */
+  function freshStartCard(t) {
+    if (!fresh() || st.anchor || st.from != null || t > E.addDays(E.WORKBOOK_START, E.TOTAL_DAYS + 400)) return "";
+    return '<div class="card"><div class="eyebrow good">Welcome</div><h3>When does your plan start?</h3>' +
+      '<p class="small" style="margin-bottom:10px">Day 1 can be today or any day you pick, and your weeks begin on that weekday. The marathon is 52 weeks ' +
+      "after it (" + dateFull(E.addDays(t, E.RACE_IDX)) + " if you start today), or pick its date and the plan fits to it.</p>" +
+      '<div class="stack"><button class="btn primary" data-a="planToday">Start today</button><button class="btn ghost" data-a="planAsk">Choose day 1, the marathon and your level</button></div></div>';
   }
   function backupBanner() {
     const hasData = Object.keys(st.done).length > 0;
     if (!hasData) return "";
     if (st.lastBackup && E.daysBetween(st.lastBackup, today()) < 7) return "";
+    // the first one waits for a week's records (the welcome card says to back up weekly)
+    const first = [st.history[0] && st.history[0].date, st.runs[0] && st.runs[0].date].filter(Boolean).sort()[0];
+    if (!st.lastBackup && first && E.daysBetween(first, today()) < 6) return "";
     return '<button class="banner act" data-a="tab" data-v="settings"><b>Time to back up</b>Your records are only on this phone. Save a copy to Google Drive.</button>';
   }
 
   const SWAP = '<svg viewBox="0 0 20 20"><path d="M4 7h11l-3-3M16 13H5l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   /** The other exercises that could fill one slot of a day's workout. */
   function swapSheet(idx, slot) {
-    const day = E.planDay(idx), w = E.buildWorkout(st, idx, minutesFor(day), { warmup: !ranToday(idx) });
-    const cur = w.items.filter(function (it) { return it.slot === slot; })[0], opts = E.swapOptions(st, idx, slot);
+    const day = E.planDay(idx), w = E.buildWorkout(st, idx, minutesFor(day), { warmup: !ranToday(idx), mode: modeOpt() });
+    const cur = w.items.filter(function (it) { return it.slot === slot; })[0], opts = E.swapOptions(st, idx, slot, w.mode);
     if (!cur || !opts.length) return;
-    openSheet("<h2>Swap " + esc(cur.name) + "</h2><p>These do the same job and are open at your tier. Your pick stays until you shuffle.</p>" +
-      '<div class="exlist">' + opts.map(function (k) {
+    openSheet("<h2>Swap " + esc(cur.name) + "</h2><p>These do the same job" + (w.mode ? ": the gym's first, then the bodyweight ones open at your tier" : " and are open at your tier") +
+      ". Your pick stays until you shuffle.</p>" + '<div class="exlist">' + opts.map(function (k) {
         return '<button class="exrow" data-a="swapPick" data-idx="' + idx + '" data-slot="' + slot + '" data-key="' + k + '">' + thumb(k) + '<span class="nm">' + esc(WB.exercises[k].name) +
-          "<small>Goal " + esc(E.fmtDose(E.goalOf(st, k), E.LEVELS[k].unit)) + '</small></span><span class="chev">&rsaquo;</span></button>';
+          "<small>Goal " + esc(goalWords(k)) + '</small></span><span class="chev">&rsaquo;</span></button>';
       }).join("") + '</div><button class="btn" style="margin-top:8px" data-a="closeSheet">Keep ' + esc(cur.name) + "</button>");
   }
   /** How the person feels before today's workout (Today's strength card; for this day, until the app closes): "ready",
@@ -296,12 +336,114 @@
       (f === "sore" ? '<div class="banner held feelnote"><b>Rest is training too</b>Sore muscles, a cold or an ache that sharpens are reasons to rest. This workout waits for you: missed days are held, not lost. ' +
         "If it is only stiffness from training, gentle mobility helps." + mobilityButton() + "</div>" : "");
   }
+  /** The exercises the person has done before (any set logged): an exercise not in it is new to them, and the workout
+      list and the set screen say so, with the way to its how-to. */
+  function doneKeys() {
+    const out = {};
+    st.history.forEach(function (h) { h.items.forEach(function (it) { if (it.sets && it.sets.length) out[it.key] = true; }); });
+    return out;
+  }
+  /** What each exercise needs set out, from its directions (a floor, and a door frame or wall held only for balance at
+      first, are left out). In the order they are listed. */
+  const KIT = {
+    table_hang: ["table"], row_bent: ["table"], row_straight: ["table"], row_elev: ["table", "chair"], archer_row: ["table"], chin_row: ["table"],
+    reverse_hyper: ["table"], incline_pushup: ["chair", "wall"], decline_pushup: ["chair"], elevated_pike: ["chair"], wall_handstand: ["wall"],
+    chair_dip: ["chair", "wall"], chair_dip_straight: ["chair", "wall"], counter_dip: ["counter"], lsit: ["chairs2"], chair_squat: ["chair"],
+    pistol_chair: ["chair"], bulgarian: ["chair"], step_up: ["chair", "wall"], sl_hip_thrust: ["couch"], slider_curl: ["towel"], sl_slider_curl: ["towel"],
+    nordic: ["couch", "cushion"], calf_raise: ["step", "wall"], sl_calf_raise: ["step", "wall"], copenhagen: ["bench"], copenhagen_long: ["bench"],
+    ytw: ["towel"], toe_raise: ["wall"], wall_angel: ["wall"], thoracic_ext: ["chair"], hip_flexor_stretch: ["cushion"], calf_stretch: ["wall"],
+    hamstring_stretch: ["towel"],
+  };
+  const KIT_ORDER = ["table", "chairs2", "chair", "bench", "couch", "step", "counter", "towel", "cushion", "wall"];
+  const KIT_WORDS = { table: "a sturdy table", chairs2: "two sturdy chairs", chair: "a sturdy chair", bench: "a bench, couch or chair", couch: "a heavy couch or a bed",
+    step: "a step", counter: "a kitchen counter's corner", towel: "a towel", cushion: "a cushion", wall: "a clear stretch of wall" };
+  function andList(words) { return words.length > 1 ? words.slice(0, -1).join(", ") + " and " + words[words.length - 1] : words[0] || ""; }
+  /** "Set out a sturdy table and a towel." for a workout's exercises and cool-down, or nothing; in the gym, what it
+      uses there first ("You'll use dumbbells and the cable tower."). */
+  function kitLine(moves) {
+    const want = {}, keys = moves.map(function (m) { return m.key; }), inGym = keys.some(isGym), also = [];
+    moves.forEach(function (m) { (KIT[m.key] || []).forEach(function (k) { want[k] = true; }); });
+    if (want.chairs2) delete want.chair;
+    // (in the gym, its bench stands in for a chair or the couch, and a mat for a cushion)
+    if (inGym) ["chair", "chairs2", "bench", "couch", "cushion"].forEach(function (k) { if (want[k]) { also.push(k === "cushion" ? "mat" : "bench"); delete want[k]; } });
+    const words = KIT_ORDER.filter(function (k) { return want[k]; }).map(function (k) { return KIT_WORDS[k]; });
+    // the dumbbells by their weights, to take from the rack at the start ("the 15, 20 and 25 lb dumbbells")
+    const dbs = [];
+    moves.forEach(function (m) { if (m.gym && m.weight != null && (m.load === "db1" || m.load === "db2") && dbs.indexOf(m.weight) < 0) dbs.push(m.weight); });
+    const gym = gymKitWords(keys, also, dbs.sort(function (a, b) { return a - b; }));
+    if (!words.length && !gym) return "";
+    return '<p class="small kitline">' + (gym ? "<b>You'll use</b> " + esc(gym) + "." + (words.length ? " " : "") : "") +
+      (words.length ? "<b>Set out</b> " + esc(andList(words)) + "." : "") + "</p>";
+  }
+
+  // ------------------------------------------------------------ gym mode
+  // A workout can be done in the person's gym instead (gym.js: their dumbbells, bench, cable tower, pull-up bar and
+  // stability balls): Today's strength card switches between the two, and the choice stays for the next workout.
+  function gymMode() { return st.settings.mode === "gym"; }
+  function modeOpt() { return gymMode() ? "gym" : null; }
+  function isGym(key) { return E.isGym(key); }
+  function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+  /** How a gym exercise is loaded, in words: "25 lb dumbbells", "one 25 lb dumbbell", "40 lb on the cable" or "body weight". */
+  function weightWords(w, load) {
+    if (w == null) return "body weight";
+    return load === "db2" ? w + " lb dumbbells" : load === "db1" ? "one " + w + " lb dumbbell" : w + " lb on the cable";
+  }
+  /** The same, spoken: "25 pound dumbbells", "40 pounds on the cable". */
+  function sayWeight(w, load) { return load === "cable" ? w + " pounds on the cable" : weightWords(w, load).replace(" lb", " pound"); }
+  /** An exercise's goal now, in words (a gym one's with its weight). */
+  function goalWords(k) {
+    if (isGym(k)) { const g = E.gymOf(st, k), x = E.GYM.ex[k]; return E.fmtDose(g.reps, x.unit) + (g.w != null ? " at " + E.fmtWeight(g.w, x.load) : ""); }
+    return E.fmtDose(E.goalOf(st, k), E.LEVELS[k].unit);
+  }
+  const GYM_KIT_ORDER = ["db", "bench", "cable", "bar", "ball", "mat", "boxer"];
+  /** What gym exercises use, in words: "dumbbells and the adjustable bench" (nothing for none). */
+  function gymKitWords(keys, also, dbs) {
+    const want = {};
+    keys.forEach(function (k) { if (isGym(k)) E.GYM.ex[k].kit.forEach(function (x) { want[x] = true; }); });
+    (also || []).forEach(function (x) { want[x] = true; });
+    return andList(GYM_KIT_ORDER.filter(function (k) { return want[k]; }).map(function (k) {
+      return k === "db" && dbs && dbs.length ? "the " + andList(dbs.map(String)) + " lb dumbbells" : E.GYM.kit[k];
+    }));
+  }
+  // the gym's kit as small pictures, for its exercises in lists (there are no figures of them)
+  const KIT_ICONS = {
+    db: '<svg viewBox="0 0 48 32" aria-hidden="true"><g fill="#334155"><rect x="13" y="14" width="22" height="4" rx="2"/><path d="M5 8h6l2 3v10l-2 3H5l-2-3V11z"/><path d="M43 8h-6l-2 3v10l2 3h6l2-3V11z"/></g></svg>',
+    cable: '<svg viewBox="0 0 48 32" aria-hidden="true"><g fill="none" stroke="#334155" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v27M4 30h11"/><circle cx="15" cy="8" r="3.5"/><path d="M18 10l15 12"/><path d="M30 25a5 5 0 0 1 8-6"/></g><rect x="5" y="15" width="8" height="9" rx="1.5" fill="#334155"/></svg>',
+    bar: '<svg viewBox="0 0 48 32" aria-hidden="true"><g fill="none" stroke="#334155" stroke-width="3" stroke-linecap="round"><path d="M4 7h40M9 7v23M39 7v23"/><path d="M19 7v6M29 7v6"/></g><circle cx="24" cy="18" r="4" fill="#334155"/></svg>',
+    ball: '<svg viewBox="0 0 48 32" aria-hidden="true"><circle cx="24" cy="16" r="13" fill="#334155"/><path d="M13 10c7 3 15 3 22 0M12 20c8 4 16 4 24 0" fill="none" stroke="#e9edf3" stroke-width="2" stroke-linecap="round"/></svg>',
+    boxer: '<svg viewBox="0 0 48 32" aria-hidden="true"><path d="M17 6h12a7 7 0 0 1 7 7v5a6 6 0 0 1-6 6H18a6 6 0 0 1-6-6v-7a5 5 0 0 1 5-5z" fill="#334155"/><path d="M14 13a4 4 0 0 1 4-4h2v8h-2a4 4 0 0 1-4-4z" fill="#56637a"/><rect x="16" y="24" width="15" height="4" rx="1.5" fill="#56637a"/></svg>',
+  };
+  function gymIcon(key) { const k = E.GYM.ex[key].kit; return KIT_ICONS[k.indexOf("cable") >= 0 ? "cable" : k.indexOf("bar") >= 0 ? "bar" : k.indexOf("db") >= 0 ? "db" : k.indexOf("boxer") >= 0 ? "boxer" : "ball"]; }
+  /** A gym exercise on the stage: the muscles it works, and what it uses. */
+  function gymStage(key, tap, small) {
+    const x = E.GYM.ex[key], inner = muscleMap(x.prim, x.sec), called = esc(x.name);
+    return '<div class="stage gymstage' + (small ? " sm" : "") + '">' + (tap ? '<button class="stage-fig" data-a="howto" data-key="' + esc(key) + '" aria-label="' + called + ': how to do it">' + inner + "</button>"
+      : '<div class="stage-fig" role="img" aria-label="' + called + ': the muscles it works">' + inner + "</div>") +
+      '<span class="gymkit">' + gymIcon(key) + esc(cap(gymKitWords([key]))) + "</span>" +
+      '<div class="stage-key"><span><i class="m1"></i>Main</span><span><i class="m2"></i>Also</span></div>' +
+      (tap && !small ? '<button class="stage-chip howchip" data-a="howto" data-key="' + esc(key) + '" aria-hidden="true" tabindex="-1">How to</button>' : "") + "</div>";
+  }
+  /** Said once, the first time Gym is chosen (until a gym workout is saved or it is put away): how the weights work. */
+  function gymTip() {
+    if (!gymMode() || st.gymTip || st.history.some(function (h) { return h.mode === "gym"; })) return "";
+    return '<div class="banner gymtip"><b>New to gym mode?</b>Every weight starts light. On a set, &minus; and + change it, and the app keeps your choice. ' +
+      "Met at the top of its reps on every set, it goes up by itself. Your heaviest dumbbells: Settings, Your gym (" + E.gymSet(st).dbMax + " lb)." +
+      '<button class="link" data-a="gymTipDone">Got it</button></div>';
+  }
+  /** Calisthenics or Gym, for the next workout (Today's strength card). */
+  function modeRow() {
+    const gym = gymMode();
+    return '<div class="seg mode" role="group" aria-label="Train with">' + [["cal", "Calisthenics"], ["gym", "Gym"]].map(function (o) {
+      const on = (o[0] === "gym") === gym;
+      return '<button class="' + (on ? "on" : "") + '" data-a="mode" data-v="' + o[0] + '" aria-pressed="' + on + '">' + o[1] + "</button>";
+    }).join("") + "</div>";
+  }
   function strengthBlock(day) {
     const minutes = minutesFor(day), easy = feelOf(day.idx) !== "ready";
-    const w = E.buildWorkout(st, day.idx, minutes, { warmup: !ranToday(day.idx), easy: easy });
+    const w = E.buildWorkout(st, day.idx, minutes, { warmup: !ranToday(day.idx), easy: easy, mode: modeOpt() });
     const sets = w.items.reduce(function (t, it) { return t + it.sets; }, 0);
     const est = Math.round(w.estSeconds / 60);
-    let html = w.items.length ? stage(w.items[0].key, 0, false, true) : "";
+    let html = (w.mobilityOnly ? "" : modeRow() + gymTip()) + (w.items.length ? stage(w.items[0].key, 0, false, true) : "");
     if (w.mobilityOnly) {
       html += '<p class="fitline">Gentle mobility only, about ' + est + " minutes.</p>";
     } else {
@@ -321,11 +463,17 @@
       const gs = E.groupStatus(st, g);
       html += '<div class="banner act"><b>Test first: ' + esc(gs.name) + "</b>You earned it. Record the test to reach Tier " + (gs.tier + 1) + ".</div>";
     });
+    (w.testsWait || []).forEach(function (g) {
+      const gs = E.groupStatus(st, g);
+      html += '<div class="banner"><b>' + esc(gs.name) + " test earned</b>It is a bodyweight test, so it waits for a Calisthenics workout: switch above to take it today.</div>";
+    });
     html += '<div class="exlist">';
+    const known = doneKeys(), anyDone = st.history.length > 0;
     w.items.forEach(function (it) {
-      const others = it.fixed ? 0 : E.swapOptions(st, day.idx, it.slot).length;
+      const others = it.fixed ? 0 : E.swapOptions(st, day.idx, it.slot, w.mode).length, isNew = anyDone && !known[it.key];
       html += '<div class="exrow"><button class="exmain" data-a="howto" data-key="' + it.key + '">' + thumb(it.key) + '<span class="nm">' + esc(it.name) +
-        (it.fixed ? '<span class="tag">POSTURE</span>' : "") + "<small>" + esc(E.GROUPS[it.group]) + " &middot; Tier " + st.tiers[it.group] + "</small></span>" +
+        (it.fixed ? '<span class="tag">POSTURE</span>' : "") + (isNew ? '<span class="tag new">NEW</span>' : "") + "<small>" + esc(E.GROUPS[it.group]) + " &middot; " +
+        (it.gym ? esc(cap(weightWords(it.weight, it.load))) : "Tier " + st.tiers[it.group]) + (isNew ? " &middot; tap for how to" : "") + "</small></span>" +
         '<span class="dose">' + it.sets + " &times; " + esc(E.fmtDose(it.goal, it.unit)) + "</span></button>" +
         (others ? '<button class="swapbtn" data-a="swap" data-idx="' + day.idx + '" data-slot="' + it.slot + '" aria-label="Swap ' + esc(it.name) + ' for another exercise">' + SWAP + "</button>" : "") + "</div>";
     });
@@ -333,9 +481,12 @@
     w.cool.length && w.mobilityOnly && (html += '<div class="exlist">' + w.cool.map(function (g) {
       return '<button class="exrow" data-a="howto" data-key="' + g.key + '"><span class="nm">' + esc(g.label) + '</span><span class="dose">' + esc(E.fmtDose(g.amount, g.unit)) + "</span></button>";
     }).join("") + "</div>");
+    if (!w.mobilityOnly) html += kitLine(w.items.concat(w.cool));
     html += '<div class="stack"><button class="btn primary" data-a="start" data-idx="' + day.idx + '">Start workout</button>';
     if (!w.mobilityOnly) html += '<button class="btn ghost" data-a="shuffle" data-idx="' + day.idx + '">Shuffle exercises</button>';
-    return html + "</div>";
+    html += "</div>";
+    if (!w.mobilityOnly && !st.active && E.canStart(st, day.idx, today())) html += '<button class="linkbtn" data-a="logAsk" data-idx="' + day.idx + '">Did it without the app? Log it</button>';
+    return html;
   }
 
   function runBlock(day) {
@@ -347,9 +498,13 @@
     const last = st.runs.filter(function (x) { return x.distanceMi && x.durationSec; }).pop();
     const lastLine = last ? '<p class="small" style="margin-bottom:8px">Your last run: ' + last.distanceMi + " mi in " + E.fmtClock(last.durationSec) +
       (last.paceSec ? ", " + E.fmtClock(last.paceSec) + " a mile" : "") + ", on " + dateLong(last.date) + ".</p>" : "";
-    const guide = runGuide(day);
-    return '<div class="eyebrow">Run</div>' + stage("running", 0, false, true) + "<h3>" + esc(r.title) + '</h3><p class="small" style="margin-bottom:8px">' + esc(r.detail) + "</p>" + lastLine +
-      (guide ? '<p class="small" style="margin-bottom:8px">' + esc(guide) + "</p>" : "") +
+    const guide = runGuide(day), h = heatToday();
+    const heatLink = E.runKind(r) === "walkrun" ? "" : '<button class="fixlink" data-a="heatAsk">' + (h ? "Heat today: " +
+      (h.pct ? "paces about " + h.pct + "% slower" : "no change needed") + ". Change" : "Hot or humid? Adjust today's paces") + "</button>";
+    const mill = gymMode() && !r.race ? '<p class="small kitline"><b>On a treadmill?</b> Set a 1% incline: it feels closer to running outside.' +
+      (E.runKind(r) === "hills" ? " For the hill repeats, raise the incline for each uphill." : "") + " Then type in the distance and time from its screen (No screenshot? Type it in).</p>" : "";
+    return '<div class="eyebrow">Run</div>' + stage("running", 0, false, true) + "<h3>" + esc(r.title) + '</h3><p class="small" style="margin-bottom:8px">' + esc(r.detail) + "</p>" + lastLine + mill +
+      (guide ? '<p class="small" style="margin-bottom:8px">' + esc(guide) + "</p>" : "") + heatLink +
       '<p class="fitline"><b>' + esc(target) + "</b> Record it in MapMyRun, then upload the summary screenshot." +
       (E.runSteps(r) ? " The timer calls out each part as you go." : "") + "</p>" +
       '<div class="stack">' + timerButton(day) + '<button class="btn primary" data-a="shot" data-idx="' + day.idx + '">Upload MapMyRun screenshot</button>' +
@@ -454,24 +609,45 @@
     const by = doneDates(), run = s.started ? streakDays(t, by) : 0;
     let html = '<div class="head"><div><div class="eyebrow">' + dateLong(t) + "</div><h1>Today</h1></div>" +
       (run > 1 ? '<div class="streak" aria-label="' + run + ' days in a row">' + FLAME + "<b>" + run + "</b>in a row</div>" : "") + "</div>";
-    if (s.started && s.head !== null) html += weekStrip(t, by);
+    // a first open: the choice of start comes first, and no week of the workbook's own dates (nothing is missed yet)
+    const welcome = freshStartCard(t);
+    if (s.started && s.head !== null && !welcome) html += weekStrip(t, by);
     html += previewBanner();
+    // a workout left part-way comes first: it is what the person was doing
+    if (st.active) html += '<button class="banner act" data-a="resumeSession"><b>Resume your workout</b>' + esc(st.active.title) + " is paused where you left it.</button>";
+    html += welcome;
+    // the welcome or what's-new card stays a week from the day it is first shown, or until "Got it"
     if ((st.intro || 0) < INTRO) {
-      html += '<div class="card tipscard"><div class="eyebrow good">New in this version</div><ul class="tips">' +
-        "<li><b>How do you feel?</b> before a workout: a bit tired makes an easier day; sore or unwell suggests rest or <b>mobility</b> (7 minutes). " +
-        "A <b>stretch after a run</b> (4 minutes) is under the posture snack.</li>" +
-        "<li>On Progress: <b>training load</b> (Today says so if a week jumps far above your usual), <b>race times predicted</b> from your mile tests, " +
-        "<b>personal records</b>, <b>posture photos</b> every 4 weeks (kept only on this phone) and, if you like, <b>body measurements</b>.</li>" +
-        "<li><b>Running shoes</b> in Settings: the miles on your pair, and a word when it may be time for a new one.</li>" +
-        (st.settings.body == null ? "" : "<li><b>A realistic 3D figure</b> can show every exercise: a woman or a man (Settings, Your figure), in an <b>outfit</b> you pick there. In the how-to, drag it sideways to see it from any side; Muscles shows what it works on the same person, and Progress shows <b>this week's muscles</b> on your figure.</li>") +
-        "<li><b>A run timer</b> on run/walk days, mile tests, intervals, hill repeats, tempo and marathon-pace runs: it calls out each part as you go, from the run card on Today.</li>" +
-        "<li><b>Reminders</b>: your iPhone's Calendar can remind you of training days, the posture snack and Sunday's review, at times you pick (Settings, Reminders).</li>" +
-        "<li><b>How the plan works</b>, in Settings: missed days, goals, tiers and tests, runs and your records, in short.</li>" +
-        "<li><b>Your year</b> is on the Calendar: every week of the plan on one line. Slide a finger along it.</li>" +
-        "<li><b>Done for today</b> shows what you did and what comes next, and you can leave yourself a <b>note</b> after a workout or run.</li>" +
-        "<li><b>The way up</b>, in each how-to: the harder versions an exercise leads to.</li>" +
-        "<li><b>Long run each week</b> is on Progress, and Sunday's review says how hard the week felt.</li>" +
-        "<li><b>Softer sounds</b>, a <b>choice of voice</b> and its speed (Settings, Cues), and <b>larger text</b> in Settings, under Figures.</li></ul>" +
+      // a later card counts its own week; whether it greets someone new is settled when it is first shown, so a record made
+      // that day keeps "What the app does", and someone updating with records reads what is new
+      if (st.introFor !== INTRO || !st.introSince) { st.introFor = INTRO; st.introSince = t; st.introNew = fresh(); save(); }
+      else if (E.daysBetween(st.introSince, t) >= 7) { st.intro = INTRO; save(); }
+    }
+    if ((st.intro || 0) < INTRO) {
+      // someone new gets the essentials, in the order they'll meet them; someone updating gets what is new
+      if (st.introNew) html += '<div class="card tipscard"><div class="eyebrow good">What the app does</div><ul class="tips">' +
+        "<li><b>Today</b> gives you the day's workout and run. Tap an exercise to see how it's done; Start counts your sets and rests and cues you by voice.</li>" +
+        "<li><b>How do you feel?</b> before a workout: a bit tired makes an easier day; sore or unwell suggests rest or gentle mobility.</li>" +
+        "<li><b>Runs</b>: record each in MapMyRun, then upload its summary screenshot, or type the numbers. The run timer calls out each part as you go.</li>" +
+        "<li><b>Missed a day?</b> Nothing is skipped: the workout waits and the later ones move back. Trained without the app? Log it afterwards.</li>" +
+        "<li><b>Progress</b> keeps your records, your training load, your race times predicted, and posture photos if you take them.</li>" +
+        "<li><b>Back up</b> once a week (Settings) to Google Drive: your records are only on this phone.</li>" +
+        "<li><b>How the plan works</b>, in Settings, says the rules in short.</li></ul>" +
+        '<button class="btn" data-a="introDone">Got it</button></div>';
+      else html += '<div class="card tipscard"><div class="eyebrow good">New in this version</div><ul class="tips">' + firstOf(
+        "<li><b>Gym mode</b>: switch any workout to Gym on Today, for exercises with your gym's dumbbells, bench, cable tower, pull-up bar, stability balls and boxing trainer, " +
+        "each one shown moving, with its equipment. Weights go up by themselves (Settings, Your gym).</li>" +
+        "<li><b>A new name</b>: Strong to 26.2.</li>" +
+        "<li><b>Your plan, your dates</b>: day 1 on any day, a marathon date the plan fits to, a starting tier for each group, and a restart (Settings, Your plan). " +
+        "Behind? Today can move the plan to today instead.</li>" +
+        "<li><b>Trained without the app?</b> Under a workout on Today: Did it without the app? Log it. A run or a workout can go on the day you did it.</li>" +
+        "<li><b>A slip put right</b>: change or delete a run (under it in the day's sheet on the Calendar, or in Your runs), or undo the latest workout. " +
+        "Numbers that look like a slip get a word before they are saved.</li>" +
+        "<li><b>Yours</b>, in each how-to: change an exercise's goal by hand, and keep a note that shows each time you do it.</li>" +
+        "<li><b>Skip or swap</b>: on an exercise's first set, swap it for another that does the same job.</li>" +
+        "<li><b>Running in the heat</b>: on a run's card, the temperature and dew point slow that day's paces to match.</li>" +
+        "<li><b>Set out</b>: Today's workout says what to have ready, and marks the exercises <b>new</b> to you.</li>" +
+        "<li><b>A pocket lock</b> on the run timer: taps are ignored until you hold to unlock.</li>") + "</ul>" +
         '<button class="btn" data-a="introDone">Got it</button></div>';
     }
     html += homeScreenCard() + phaseCard(t);
@@ -479,26 +655,28 @@
       html += '<div class="card"><div class="eyebrow good">New</div><h3>A realistic figure</h3><p class="small" style="margin-bottom:10px">' +
         "Each exercise can now be shown by a realistic 3D woman or man instead of the drawing. You can change this any time in Settings.</p>" + bodyButtons() + "</div>";
     }
-    if (st.active) {
-      html += '<button class="banner act" data-a="resumeSession"><b>Resume your workout</b>' + esc(st.active.title) + " is paused where you left it.</button>";
-    }
     if (s.head === null) {
-      html += '<div class="card"><div class="eyebrow good">Plan complete</div><h2>52 weeks. All done.</h2><p class="small">Every workout in the plan is finished.</p></div>';
+      html += finishCard();
       return html + alsoToday(t, false);
     }
     html += backupBanner();
-    if (!s.started) {
-      html += '<div class="card"><div class="eyebrow">Training starts ' + dateLong(WB.start) + "</div><h2>Get ready</h2>" +
-        '<p class="small" style="margin-bottom:6px">Marathon: ' + dateFull(WB.race) + ". Tick these off before Monday.</p>";
-      E.PREP_ITEMS.forEach(function (text, i) {
+    const pending = pendingStart(t);
+    if (!s.started || pending) {
+      html += '<div class="card"><div class="eyebrow">Training starts ' + dateLong(pending || WB.start) + "</div><h2>Get ready</h2>" +
+        '<p class="small" style="margin-bottom:6px">Marathon: ' + dateFull(WB.race) + ". Tick these off before day 1, " + dateLong(pending || WB.start) + ".</p>";
+      E.PREP_ITEMS.map(planText).forEach(function (text, i) {
         html += '<button class="check' + (st.prep[i] ? " on" : "") + '" data-a="prep" data-v="' + i + '"><i></i><span>' + esc(text) + "</span></button>";
       });
       html += "</div>";
-      html += '<div class="card"><h3>Try the app first</h3><p class="small" style="margin-bottom:10px">Practice with Monday\'s workout. Nothing is saved.</p><button class="btn" data-a="practice">Practice a workout</button></div>';
+      html += '<div class="card"><h3>Try the app first</h3><p class="small" style="margin-bottom:10px">Practice with your first workout. Nothing is saved.</p><button class="btn" data-a="practice">Practice a workout</button></div>';
       return html + alsoToday(t, false);
     }
-    const load = E.trainingLoad(st, t), big = load.level === "jump" || load.level === "high";
-    html += raceWeekBanner(t) + behindBanner(s, big) + startFromCard(t, s) + loadBanner(t) + shoeBanner(t);
+    // only a real jump changes the catch-up advice: "higher than usual" comes every few weeks with real training, often
+    // the week after a cutback, and is fine for a while
+    const load = E.trainingLoad(st, t), big = load.level === "jump";
+    // (a first open: the choice, above, without the workouts held since the plan began)
+    if (welcome) return html + alsoToday(t, false);
+    html += raceWeekBanner(t) + behindBanner(s, big) + loadBanner(t) + shoeBanner(t);
     const head = E.planDay(s.head);
     if (!s.canStart) {
       // Nothing is waiting: today is finished, or it's the rest day.
@@ -508,7 +686,7 @@
       html += (sunday ? "" : todayRecap(t)) + nextDayBlock(head, t) + "</div>";
       if (sunday) {
         html += '<div class="card"><div class="eyebrow">Week ' + summary.w + " review</div>" +
-          '<div class="listrow"><span>Workouts done</span><span>' + summary.done + " of " + summary.total + "</span></div>" +
+          '<div class="listrow"><span>Workouts done</span><span>' + summary.done + " of " + summary.total + (summary.gym ? "<small>&middot; " + summary.gym + " in the gym</small>" : "") + "</span></div>" +
           '<div class="listrow"><span>Miles run</span><span>' + summary.miles.toFixed(1) + (summary.planned ? " of " + summary.planned : "") + "</span></div>" +
           '<div class="listrow"><span>Longest run</span><span>' + summary.longest.toFixed(1) + " mi</span></div>" +
           '<div class="listrow"><span>Exercises that fell short</span><span>' + summary.shorts + "</span></div>" + feltRow(summary) + loadRow(t) + bestsRow(summary.w) + "</div>";
@@ -533,10 +711,15 @@
   // screen is kept on; whatever was missed is said on coming back.
   const TIMER_NAME = { walkrun: "Run/walk timer", continuous: "Run timer", test: "Mile test timer", intervals: "Interval timer", hills: "Hill repeats timer", tempo: "Tempo run timer", pace: "Marathon-pace timer" };
   /** The goal marathon pace, a mile, in words for the voice and as m:ss, when a goal time is set (Settings, Running). */
-  function goalPace() { return st.settings.goalSec ? Math.round(st.settings.goalSec / 26.2188) : null; }
+  function goalPace() { return st.settings.goalSec ? Math.round(st.settings.goalSec / 26.2188 * heatK()) : null; }
+  /** Today's heat as the person gave it (Hot or humid? on a run card): { date, t, dp (°F), sum, pct, dewGuessed }, or
+      null on any other day. */
+  function heatToday() { const h = st.heat; return h && h.date === today() ? h : null; }
+  /** How much today's paces slow for the heat: 1 on a cool day, 1.045 for 4.5%. */
+  function heatK() { const h = heatToday(); return h && h.pct ? 1 + h.pct / 100 : 1; }
   /** A tempo part's target, from the latest prediction: between the 10K and half-marathon paces ([fast, slow] seconds a
       mile), or null with no prediction yet. */
-  function tempoPace() { const rp = racePaces(); return rp ? [Math.round(rp.k10), Math.round(rp.half)] : null; }
+  function tempoPace() { const rp = racePaces(), k = heatK(); return rp ? [Math.round(rp.k10 * k), Math.round(rp.half * k)] : null; }
   let timerTick = null;
   function timerSteps(t) { const rs = E.runSteps(E.planDay(t.idx).run); return rs ? rs : { kind: "", steps: [] }; }
   function durWords(sec) {
@@ -590,7 +773,8 @@
     if (at.done || t.ended) { box.innerHTML = timerEndHtml(t, rs, at, day); return; }
     const s = rs.steps[at.i], next = rs.steps[at.i + 1], paused = t.pausedAt != null;
     let html = '<div class="s-top"><button class="pausebtn" data-a="' + (paused ? "timerResume" : "timerPause") + '">' + (paused ? "Resume" : "Pause") + "</button>" +
-      '<div class="s-bar"><i id="tBar" style="width:' + Math.round(E.timerProgress(rs.steps, at) * 100) + '%"></i></div><div class="s-clock" id="tClock">' + clockUp(at.active) + "</div></div>";
+      '<div class="s-bar"><i id="tBar" style="width:' + Math.round(E.timerProgress(rs.steps, at) * 100) + '%"></i></div><div class="s-clock" id="tClock">' + clockUp(at.active) + "</div>" +
+      '<button class="lockbtn" data-a="timerLock" aria-label="Lock against pocket taps">' + LOCK + "</button></div>";
     html += '<div class="t-body' + (paused ? " paused" : "") + '"><div class="eyebrow">' + esc(TIMER_NAME[rs.kind] || "Run timer") + " &middot; Week " + day.w + "</div>" +
       '<div class="t-main"><div class="t-phase k-' + s.k + '" id="tPhase">' + (paused ? "Paused" : esc(s.label)) + "</div>" +
       '<div class="t-sub">' + esc(s.sub) + (s.pace === "marathon" && goalPace() ? " Goal pace " + E.fmtClock(goalPace()) + " a mile." : "") +
@@ -602,7 +786,8 @@
       '<div class="stack t-buttons">' + (paused ? '<button class="btn primary" data-a="timerResume">Resume</button>' :
         s.sec == null ? '<button class="btn primary" data-a="timerNext">' + (next ? (s.k === "mile" ? "Done: one mile" : "Next") : "Done") + "</button>" : "") +
       '<button class="btn ghost" data-a="timerEndAsk">End</button></div>' +
-      '<p class="small t-note">Keep the app open and the screen on: the iPhone stops sounds while it is locked. The timer keeps time anyway, and says where you are when you come back.</p></div>';
+      '<p class="small t-note">Keep the app open and the screen on: the iPhone stops sounds while it is locked. The timer keeps time anyway, and says where you are when you come back. ' +
+      "In a pocket? The lock at the top ignores taps until you hold to unlock.</p></div>";
     box.innerHTML = html;
   }
   function timerEndHtml(t, rs, at, day) {
@@ -637,7 +822,29 @@
       if (!ok && !ui.lockWarned) { ui.lockWarned = true; toast("Screen may sleep. Set Auto-Lock to Never while running."); }
     });
   }
+  /** The run timer locked against pocket taps: a see-through layer over everything that takes every tap, and a button
+      held for most of a second to take it away. The timer runs and speaks on underneath. */
+  const LOCK = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="9" width="12" height="8.5" rx="2" fill="currentColor"/><path d="M6.5 9V6.5a3.5 3.5 0 0 1 7 0V9" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+  const UNLOCK_MS = 800;
+  function showLock() {
+    if ($("#tlock")) return;
+    const el = document.createElement("div");
+    el.id = "tlock"; el.className = "tlock";
+    el.innerHTML = '<div class="tlock-box">' + LOCK + "<b>Locked</b><span>Taps are ignored, so a pocket can't pause or skip.</span>" +
+      '<button class="tlock-btn" id="tUnlock" aria-label="Hold to unlock"><i></i><em>Hold to unlock</em></button></div>';
+    document.body.appendChild(el);
+    let timer = null;
+    const btn = el.querySelector("#tUnlock"), stop = function () { clearTimeout(timer); timer = null; btn.classList.remove("holding"); };
+    btn.addEventListener("pointerdown", function (ev) { ev.preventDefault(); btn.classList.add("holding"); timer = setTimeout(function () { stop(); hideLock(); Cues.tick(); }, UNLOCK_MS); });
+    ["pointerup", "pointercancel", "pointerleave"].forEach(function (t) { btn.addEventListener(t, stop); });
+    btn.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
+    // for a screen reader, a double tap held, or a keyboard: the same hold, as a plain press of the button
+    btn.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); hideLock(); } });
+    el.addEventListener("click", function (ev) { ev.stopPropagation(); ev.preventDefault(); }, true);
+  }
+  function hideLock() { const el = $("#tlock"); if (el) el.remove(); }
   function hideTimer() {
+    hideLock();
     clearInterval(timerTick); timerTick = null;
     const box = $("#runtimer");
     box.hidden = true; box.innerHTML = "";
@@ -691,7 +898,11 @@
   // The app cannot remind while it is closed; Calendar can. Settings makes a calendar file (E.reminderIcs) of the
   // reminders picked here, kept in st.settings.remind ({ train: { on, at: "HH:MM" }, ... }) for next time.
   const REMIND_AT = { train: "07:00", snack: "12:30", review: "18:00" };
-  const REMIND_ROWS = [["train", "Training", "Monday to Saturday"], ["snack", "Posture snack", "Every day, 2 minutes"], ["review", "Weekly review and backup", "Sundays"]];
+  const REMIND_ROWS = [["train", "Training", "plan"], ["snack", "Posture snack", "Every day, 2 minutes"], ["review", "Weekly review and backup", "rest"]];
+  /** A reminder row's days, in the plan's own weekdays. */
+  function remindDays(r) { return r[2] === "plan" ? wd(0) + " to " + wd(5) : r[2] === "rest" ? wd(6) + "s" : r[2]; }
+  /** {d0} to {d6}: the plan's weekdays by name; {race}: the marathon's date (the workbook's get-ready list says them). */
+  function planText(text) { return String(text).replace(/\{d(\d)\}/g, function (m, d) { return wd(+d); }).replace(/\{race\}/g, dateFull(WB.race)); }
   function remindOf(kind) {
     const r = (st.settings.remind || {})[kind] || {};
     return { on: r.on !== false, at: /^\d\d:\d\d$/.test(r.at || "") ? r.at : REMIND_AT[kind] };
@@ -702,7 +913,7 @@
       "Pick the times and the app makes a calendar file of them. Each reminder repeats until race day, with an alert.</p>" +
       '<div class="remind">' + REMIND_ROWS.map(function (r) {
         const o = remindOf(r[0]);
-        return '<div class="remrow"><button class="switch" data-a="remToggle" data-v="' + r[0] + '" aria-pressed="' + o.on + '"><span>' + r[1] + "<small>" + r[2] + "</small></span>" +
+        return '<div class="remrow"><button class="switch" data-a="remToggle" data-v="' + r[0] + '" aria-pressed="' + o.on + '"><span>' + r[1] + "<small>" + remindDays(r) + "</small></span>" +
           '<em class="' + (o.on ? "on" : "") + '">' + (o.on ? "On" : "Off") + "</em></button>" +
           '<input type="time" id="rem_' + r[0] + '" value="' + o.at + '" aria-label="' + r[1] + ' reminder time"' + (o.on ? "" : " disabled") + "></div>";
       }).join("") + "</div>" +
@@ -723,7 +934,7 @@
   }).catch(function () { /* no offline copy */ });
   function mbOf(n) { return n == null ? "?" : n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : (n / 1048576).toFixed(1) + " MB"; }
   async function phoneDetails() {
-    const L = ["Calisthenics app: phone details (no workouts, runs or notes)"];
+    const L = ["Strong to 26.2: phone details (no workouts, runs or notes)"];
     L.push("Version: " + (ui.version ? ui.version + " (saved for offline use)" : "no offline copy") + (PREVIEW ? ", preview build" : ""));
     L.push("Phone: " + navigator.userAgent);
     const standalone = navigator.standalone === true || (window.matchMedia && matchMedia("(display-mode: standalone)").matches);
@@ -772,34 +983,58 @@
   // ------------------------------------------------------------ how the plan works (Settings; Calendar): the rules in short
   // Written from the rules in engine.js and the user's own answers (HANDOFF.md); change it with them.
   const GUIDE = [
-    ["week", "Your week", "<p>Monday: upper back, biceps and lower back. Tuesday: a run, then obliques and abs. Wednesday: legs and glutes. " +
-      "Thursday: a run, then hips, shins and lower back. Friday: chest, shoulders, triceps and abs. Saturday: the long run. " +
-      "Sunday: rest, and the week's review on Today.</p>"],
+    ["week", "Your week", function () {
+      return "<p>" + wd(0) + ": upper back, biceps and lower back. " + wd(1) + ": a run, then obliques and abs. " + wd(2) + ": legs and glutes. " +
+        wd(3) + ": a run, then hips, shins and lower back. " + wd(4) + ": chest, shoulders, triceps and abs. " + wd(5) + ": the long run. " +
+        wd(6) + ": rest, and the week's review on Today.</p><p>Your plan's weeks begin on the weekday of its day 1" + (wd(0) === "Monday" ? ", a Monday" : "") +
+        ". Settings, Your plan, can start it again from any day.</p>";
+    }],
+    ["plan", "Your plan's dates and level", "<p>Day 1 can be any day: today, or one you pick (Settings, Your plan). Your plan's weeks then begin on that weekday, " +
+      "and the marathon is 52 weeks after it. Or pick the marathon's date and the plan fits to the time there is: with less than 52 weeks you start at a later " +
+      "week, the days before it let go and nothing behind; with more, week 1 begins 52 weeks before the race, and until then you get ready.</p>" +
+      "<p>Starting level: a tier for each group. Back after a break, or already strong? Start each group where you can do its exercises well.</p>" +
+      "<p>Restart any time, from the same place: your records stay (workouts, runs, personal records, photos and notes), the plan's days so far are set aside, " +
+      "and the new plan counts its own weeks.</p>"],
     ["missed", "Missed a day?", "<p>Nothing is skipped. The oldest workout you have not done stays first, and the later ones move back. " +
-      "Two in a day, or training on a Sunday, wins days back. Today says how many you are behind, and when, at one a day, you would reach the marathon workout.</p>" +
-      "<p>When the ones waiting are from before this week, Today can let them go and start you from this week's Monday instead. It offers that once.</p>" +
+      "Two in a day, or training on your rest day, wins days back. Today says how many you are behind, and when, at one a day, you would reach the marathon workout.</p>" +
+      "<p>Rather go on than catch up? Today can move your plan to today: the waiting workout becomes today's, and the days after it and the marathon move later by as much.</p>" +
       "<p>Back after two weeks or more off, your first week's workouts start as the easier day (Ready, before you start, gives the full one). " +
-      "After a week far bigger than usual, Today says to catch up one a day.</p>"],
+      "After a week far bigger than usual, Today says to catch up one a day.</p>" +
+      "<p>Trained without the app, or logging a day late? Under a workout on Today, Did it without the app? takes the sets you did, " +
+      "and a run or a workout logged afterwards can go on the day it was done, up to a week back.</p>"],
     ["picks", "Which exercises", "<p>Each part of a workout is picked at random from the exercises for that muscle group at or below your tier, " +
       "keeping the workbook's balance: always a row, a lower-back move, and posture work on pull and push days. " +
-      "A workout stays as it is until you shuffle it, and you can swap any one exercise for another that does the same job.</p>"],
+      "A workout stays as it is until you shuffle it, and you can swap any one exercise for another that does the same job: " +
+      "before you start, or in the workout on its first set (Skip or swap), if it hurts or the furniture isn't there.</p>"],
+    ["gym", "Gym mode", "<p>Each workout can be done in your gym instead: switch Calisthenics to Gym on Today, before you start. The day keeps its job and its " +
+      "balance, and each part that the gym does well is done there: rows on the cable or with dumbbells, goblet squats, Romanian deadlifts, dumbbell presses, " +
+      "face pulls and the Pallof press, chin-ups on the bar, rollouts on the ball, rounds on the boxing trainer. Posture moves such as wall angels, and moves the gym has nothing better for, stay as they are.</p>" +
+      "<p>Each gym exercise has a weight and a reps goal. Meet the goal on every set and it rises a rep; at the top of its range the weight goes up " +
+      "(5 lb on dumbbells, one step on the cable) and the reps start again. On a set, - and + change the weight for the sets still to come, and the weight you finish on is yours from then on. " +
+      "Cutback weeks and the last weeks go a step lighter. Your heaviest dumbbells and the cable's steps: Settings, Your gym. " +
+      "The warm-up starts with three easy minutes on a bike or the elliptical (one or two in a 10 or 20 minute workout).</p>" +
+      "<p>The tiers and their tests come from the Calisthenics workouts: a test that is due waits for one. Runs are the same in either mode; on a treadmill, set a 1% incline.</p>"],
     ["time", "How long it takes", "<p>Pick the minutes before you start. The app adds or drops exercises and sets to fit, never the posture work, " +
       "and stretches or trims the rests within the workbook's ranges: 60 to 90 seconds between sets, 30 to 45 on core and posture work. " +
       "Shorter or longer rests: Settings, Workout. Short on time part-way? Pause, then Short on time, or Finish early.</p>"],
     ["goals", "Goals", "<p>Every exercise has a goal: reps, or seconds held. Meet it on every set and it rises next time, by one rep or 5 seconds, " +
       "or straight to your lowest set if you beat it by more. Fall short and the goal stays until you meet it; the workout still counts, " +
       "and the shortfall is kept.</p><p>Cutback weeks make goals a step easier, and the last three weeks lighter still, so you arrive fresh. " +
-      "Those easier goals do not raise them.</p>"],
+      "Those easier goals do not raise them.</p><p>A goal clearly too easy or too hard can be changed by hand: tap the exercise for its how-to, " +
+      "then Yours. There too, a note of your own for the exercise, shown each time you do it.</p>"],
     ["tiers", "Tiers and tests", "<p>Each muscle group has its own tier: Push, Pull, Legs, Core and Lower Back. When you reach the top goal on all " +
       "of a group's main exercises, it has earned its test, and its next workout opens with it: as many push-ups as you can, for one. " +
       "Record it and the group moves up a tier, and harder exercises join the mix. Each test is compared with your last; there is no pass mark.</p>" +
       "<p>Push may not get more than one tier ahead of Pull, for your posture. There are no tests in the last four weeks.</p>"],
-    ["runs", "Runs", "<p>Tuesday, Thursday and Saturday. Record each in MapMyRun, then upload its summary screenshot (it is read on this phone, " +
+    ["runs", "Runs", function () { return "<p>" + wd(1) + ", " + wd(3) + " and " + wd(5) + ". Record each in MapMyRun, then upload its summary screenshot (it is read on this phone, " +
       "and you can correct any number) or type it in. Within 10% of the target counts as met; a shorter run still counts, and the shortfall is kept.</p>" +
       "<p>On days set in minutes (run/walk, the mile test, intervals, hill repeats) the run timer calls out each part, and can save the run at its time. " +
+      "Running with the phone in a pocket? Its lock (top right) ignores taps until you hold to unlock. " +
       "On tempo and marathon-pace runs it calls each part too; you tap at the end of each, and it shows each part's pace (and your goal pace, if you set a goal time).</p>" +
       "<p>Progress predicts your race times from the latest mile test, and from the half-marathon trial once you have run it. The marathon is a range: " +
-      "first marathons often come out slower than the formula says. Settings counts the miles on your running shoes.</p>"],
+      "first marathons often come out slower than the formula says. Settings counts the miles on your running shoes.</p>" +
+      "<p>Hot or humid? On the run's card, give the temperature and the dew point from the Weather app: today's paces slow to match. " +
+      "A run saved that day keeps it, so its time counts as a cool day's in your predictions and your easy pace.</p>"; }],
     ["load", "Training load", "<p>Each workout's and run's minutes, times how hard it felt (your answer from 1 to 10 at the end; a 5 if you skip it). " +
       "Progress compares the last 7 days with a usual week, the average of the 3 weeks before. Following the plan keeps it steady. " +
       "A big jump, more than one and a half times your usual week, usually comes from catching up on missed days or coming back after a break; " +
@@ -813,7 +1048,9 @@
       "you feel sore or unwell (How do you feel?, before a workout). <b>Stretch after a run</b> (about 4 minutes) is calves, hamstrings and hip flexors. " +
       "Both are under the posture snack on Today any day, are optional and don't change your plan. Stretch gently, never into pain.</p>"],
     ["records", "Your records", "<p>They are kept only on this phone. Back up once a week (Settings, Back up records) to Google Drive through the " +
-      "share menu, and restore that file on a new phone. The training table is for reading, not for restoring.</p>"],
+      "share menu, and restore that file on a new phone. The training table is for reading, not for restoring.</p>" +
+      "<p>A slip can be put right. A run: tap Change or delete under it in the day's sheet on the Calendar, or tap it in Your runs (Progress). " +
+      "The latest workout: Undo this workout in its day's sheet takes it off and puts its goals back as they were, and the workout waits again.</p>"],
     ["sound", "Sound and the screen", "<p>The voice and bells need the silent switch off and the volume up. An iPhone stops a web app's sounds while it is " +
       "locked, so keep the app open with the screen on during a workout or the run timer; both keep time anyway. " +
       "Which voice, and how fast: Settings, Cues.</p>"],
@@ -823,7 +1060,7 @@
   function guideSheet(open) {
     openSheet("<h2>How the plan works</h2><p>The rules of your plan, in short. Tap a question.</p><div class=\"guide\">" +
       GUIDE.map(function (g) {
-        return '<details id="guide-' + g[0] + '"' + (g[0] === open ? " open" : "") + "><summary>" + esc(g[1]) + "</summary>" + g[2] + "</details>";
+        return '<details id="guide-' + g[0] + '"' + (g[0] === open ? " open" : "") + "><summary>" + esc(g[1]) + "</summary>" + (typeof g[2] === "function" ? g[2]() : g[2]) + "</details>";
       }).join("") + '</div><div class="stack"><button class="btn" data-a="closeSheet">Done</button></div>');
     if (open) { const el = $("#guide-" + open); if (el) el.scrollIntoView({ block: "start" }); }
   }
@@ -852,34 +1089,50 @@
 
   /** Every workout (a row for each exercise), run, checkpoint test and wall test, oldest first, as a spreadsheet's rows. */
   function trainingCsv() {
-    const head = ["Date", "Week", "Kind", "What", "Goal or target", "Done", "Time", "Pace per mile", "Result", "How hard (1-10)", "Note"], all = [];
+    const head = ["Date", "Week", "Kind", "What", "Goal or target", "Done", "Time", "Pace per mile", "Result", "How hard (1-10)", "Details", "Note"], all = [];
+    const feltWord = { back: "an easier day: back after a break", tired: "an easier day: a bit tired", sore: "an easier day: sore or unwell" };
     const word = function (it) {
       if (it.result === "met") return "Met";
-      if (it.result === "short") return "Short" + (it.planned ? " (" + it.sets.length + " of " + it.planned + " sets)" : "");
+      if (it.result === "short") return (E.partDone(it) ? "Part done" : "Short") + (it.planned ? " (" + it.sets.length + " of " + it.planned + " sets)" : "");
       if (it.result === "skipped") return it.notDone ? "Not done" : "Skipped";
       return "";
     };
     st.history.forEach(function (h) {
       const w = h.idx != null ? E.planDay(h.idx).w : "";
       h.items.forEach(function (it, i) {
-        all.push({ date: h.date, n: 0, row: [h.date, w, "Strength", it.name, E.fmtDose(it.goal, it.unit), it.sets.join(" / "), i === 0 && h.activeSec ? E.fmtClock(h.activeSec) : "", "", word(it),
-          i === 0 && h.effort ? h.effort : "", i === 0 && h.note ? h.note : ""] });
+        const details = i === 0 ? [h.mode === "gym" ? "In the gym" : "", h.logged ? "Logged afterwards" : "", feltWord[h.feel] || ""].filter(Boolean).join("; ") : "";
+        const at = it.weight != null ? " at " + E.fmtWeight(it.weight, it.load) : "";
+        const done = it.ws ? it.sets.map(function (v, n) { return v + " at " + E.fmtWeight(it.ws[n], it.load); }).join(" / ") : it.sets.join(" / ") + (it.sets.length ? at : "");
+        all.push({ date: h.date, n: 0, row: [h.date, w, "Strength", it.name, E.fmtDose(it.goal, it.unit) + at, done, i === 0 && h.activeSec ? E.fmtClock(h.activeSec) : "", "", word(it),
+          i === 0 && h.effort ? h.effort : "", details.charAt(0).toUpperCase() + details.slice(1), i === 0 && h.note ? h.note : ""] });
       });
     });
     st.runs.forEach(function (r) {
       all.push({ date: r.date, n: 1, row: [r.date, r.week || "", r.test ? "Mile test" : "Run", r.title || "Run", r.target || "", r.distanceMi != null ? r.distanceMi + " mi" : "",
-        r.durationSec ? E.fmtClock(r.durationSec) : "", r.paceSec && !r.test ? E.fmtClock(r.paceSec) : "", { met: "Met", short: "Short", recorded: "Recorded" }[r.verdict] || "", r.effort || "", r.note || ""] });
+        r.durationSec ? E.fmtClock(r.durationSec) : "", r.paceSec && !r.test ? E.fmtClock(r.paceSec) : "", { met: "Met", short: "Short", recorded: "Recorded" }[r.verdict] || "", r.effort || "",
+        r.heat ? "In the heat: paces " + r.heat + "% slower" : "", r.note || ""] });
     });
     st.tests.forEach(function (x) {
       const vals = Object.keys(x.results).filter(function (k) { return x.results[k] != null; }).map(function (k) { return k + " " + x.results[k] + (k === "wall" ? " cm" : ""); }).join(", ");
-      all.push({ date: x.date, n: 2, row: [x.date, "", "Checkpoint test", E.GROUPS[x.group] + " to Tier " + x.to, "", vals, "", "", "", "", ""] });
+      all.push({ date: x.date, n: 2, row: [x.date, "", "Checkpoint test", E.GROUPS[x.group] + " to Tier " + x.to, "", vals, "", "", "", "", "", ""] });
     });
-    st.wall.forEach(function (x) { all.push({ date: x.date, n: 3, row: [x.date, "", "Wall test", "Gap from the back of the head to the wall", "Smaller is better", x.cm + " cm", "", "", "", "", ""] }); });
+    st.wall.forEach(function (x) { all.push({ date: x.date, n: 3, row: [x.date, "", "Wall test", "Gap from the back of the head to the wall", "Smaller is better", x.cm + " cm", "", "", "", "", "", ""] }); });
+    // goals changed by hand (an exercise's how-to, Yours)
+    st.events.forEach(function (e) {
+      if (e.type === "goal" && WB.exercises[e.key]) all.push({ date: e.date, n: 5, row: [e.date, "", "Goal set by hand", WB.exercises[e.key].name, E.fmtDose(e.to, E.LEVELS[e.key].unit), "", "", "", "", "",
+        e.from != null ? "Was " + E.fmtDose(e.from, E.LEVELS[e.key].unit) : "", ""] });
+    });
+    st.events.forEach(function (e) {
+      if (e.type === "gym" && E.isGym(e.key)) {
+        const x = E.GYM.ex[e.key], f = function (v) { return E.fmtDose(v.reps, x.unit) + (v.w != null ? " at " + E.fmtWeight(v.w, x.load) : ""); };
+        all.push({ date: e.date, n: 5, row: [e.date, "", "Goal set by hand", x.name, f(e.to), "", "", "", "", "", e.from ? "Was " + f(e.from) : "", ""] });
+      }
+    });
     // the short guided sessions besides the plan: mobility and the stretch after a run (the daily snacks are left out)
     Object.keys(st.extras || {}).forEach(function (d) {
       (st.extras[d] || []).forEach(function (k) {
         if (k === "mobility" || k === "stretch") all.push({ date: d, n: 4, row: [d, "", k === "mobility" ? "Mobility" : "Stretch after a run", k === "mobility" ? "Back, chest, hips and legs" : "Calves, hamstrings and hip flexors",
-          "About " + E.guideMinutes(k === "mobility" ? E.MOBILITY : E.AFTER_RUN) + " min", "Done", "", "", "", "", ""] });
+          "About " + E.guideMinutes(k === "mobility" ? E.MOBILITY : E.AFTER_RUN) + " min", "Done", "", "", "", "", "", ""] });
       });
     });
     all.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.n - b.n; });
@@ -1119,19 +1372,23 @@
       any = true;
       html += '<div class="listrow"><span><b>Done</b> ' + esc(day.title) + "</span><span>Week " + day.w + "</span></div>";
       st.history.filter(function (h) { return h.idx === +k && h.date === date; }).forEach(function (h) {
+        if (h.mode === "gym") html += '<p class="small" style="margin:2px 0 4px">In the gym.</p>';
+        if (h.logged) html += '<p class="small" style="margin:2px 0 4px">Logged afterwards, without the app\'s timer.</p>';
         if (h.feel) html += '<p class="small" style="margin:2px 0 4px">An easier day: ' + (h.feel === "back" ? "back after a break." : (h.feel === "sore" ? "sore or unwell" : "a bit tired") + " beforehand.") + "</p>";
         if (h.effort) html += '<p class="small" style="margin:2px 0 4px">How hard it felt: ' + h.effort + " of 10.</p>";
         if (h.note) html += '<div class="noterow"><p>' + esc(h.note) + "</p></div>";
         html += '<div class="exlist">' + h.items.map(function (it) {
-          const word = it.result === "met" ? '<span class="ok">Met</span>' : it.result === "short" ? '<span class="bad">Short</span>' : it.notDone ? "Not done" : "Skipped";
+          const word = it.result === "met" ? '<span class="ok">Met</span>' : E.partDone(it) ? '<span class="part">Part done</span>' : it.result === "short" ? '<span class="bad">Short</span>' : it.notDone ? "Not done" : "Skipped";
           return '<button class="exrow" data-a="howto" data-key="' + esc(it.key) + '">' + thumb(it.key) + '<span class="nm">' + esc(it.name) + "<small>" + word + (it.sets.length ? " &middot; goal " + esc(E.fmtDose(it.goal, it.unit)) : "") +
+            (it.weight != null ? " at " + esc(E.fmtWeight(it.weight, it.load)) : "") +
             (it.planned ? " &middot; " + it.sets.length + " of " + plural(it.planned, "set") : "") + "</small></span>" +
             '<span class="dose">' + esc(it.sets.join(" · ")) + "</span></button>";
         }).join("") + "</div>";
+        if (h === st.history[st.history.length - 1] && h.undo) html += '<button class="fixlink" data-a="undoAsk">Undo this workout</button>';
       });
       st.runs.filter(function (r) { return r.idx === +k && r.date === date; }).forEach(function (r) {
-        html += '<div class="listrow"><span>' + esc(r.title) + (r.effort ? "<small> &middot; felt " + r.effort + " of 10</small>" : "") + "</span><span>" + (r.distanceMi != null ? r.distanceMi + " mi " : "") + (r.durationSec ? E.fmtClock(r.durationSec) : "") + "</span></div>" +
-          (r.note ? '<div class="noterow"><p>' + esc(r.note) + "</p></div>" : "");
+        html += '<div class="listrow"><span>' + esc(r.title) + (r.effort ? "<small> &middot; felt " + r.effort + " of 10</small>" : "") + (r.heat ? "<small> &middot; in the heat, " + r.heat + "% slower</small>" : "") + "</span><span>" + (r.distanceMi != null ? r.distanceMi + " mi " : "") + (r.durationSec ? E.fmtClock(r.durationSec) : "") + "</span></div>" +
+          (r.note ? '<div class="noterow"><p>' + esc(r.note) + "</p></div>" : "") + '<button class="fixlink" data-a="runFix" data-v="' + st.runs.indexOf(r) + '">Change or delete this run</button>';
       });
     });
     st.events.filter(function (e) { return e.date === date; }).forEach(function (e) {
@@ -1172,12 +1429,15 @@
     if (e.type === "tier") return E.GROUPS[e.group] + " reached Tier " + e.to;
     if (e.type === "week") return "Week " + e.w + " complete";
     if (e.type === "phase") return e.name + " phase complete";
+    if (e.type === "goal" && WB.exercises[e.key]) return WB.exercises[e.key].name + ": goal set to " + E.fmtDose(e.to, E.LEVELS[e.key].unit);
+    if (e.type === "gym" && E.isGym(e.key)) { const x = E.GYM.ex[e.key]; return x.name + ": set to " + E.fmtDose(e.to.reps, x.unit) + (e.to.w != null ? " at " + E.fmtWeight(e.to.w, x.load) : ""); }
     return "Milestone";
   }
 
   // ------------------------------------------------------------ progress
+  /** The plan's week around t (from its first day, Monday in the workbook's calendar, to its rest day). */
   function inWeekOf(t) {
-    const mon = E.addDays(t, -((E.toDate(t).getDay() + 6) % 7)), sun = E.addDays(mon, 6);
+    const mon = E.addDays(t, -(((E.daysBetween(WB.start, t) % 7) + 7) % 7)), sun = E.addDays(mon, 6);
     return function (d) { return d >= mon && d <= sun; };
   }
   /** One ratio against its limit: a name, a thin bar and the figure, lined up row under row. */
@@ -1195,7 +1455,7 @@
     let pull = 0, push = 0;
     st.history.forEach(function (h) {
       if (!hit(h.date)) return;
-      h.items.forEach(function (it) { const lv = E.LEVELS[it.key], n = (it.sets || []).length; if (lv && lv.group === "pull") pull += n; else if (lv && lv.group === "push") push += n; });
+      h.items.forEach(function (it) { const lv = E.LEVELS[it.key], g = lv ? lv.group : it.group, n = (it.sets || []).length; if (g === "pull") pull += n; else if (g === "push") push += n; });
     });
     const balance = pull + push ? '<p class="small" style="margin:10px 0 0">Pull ' + plural(pull, "set") + ", push " + plural(push, "set") + ". " +
       (pull >= push ? '<span class="ok">Pull at least matches push</span>, as the posture rule asks.' : '<span class="bad">Push is ahead of pull.</span> The posture rule: pull at least as much as push.') + "</p>" : "";
@@ -1291,15 +1551,23 @@
     return "about " + (min < 60 ? min + " minutes" : Math.floor(min / 60) + " h" + (min % 60 ? " " + (min % 60) + " min" : ""));
   }
   function runGuide(day) {
-    const kind = E.runKind(day.run), f = E.runFacts(st, day.idx);
+    const line = runGuidePaces(day), h = heatToday();
+    return line && h && h.pct && /\d:\d\d/.test(line) && E.runKind(day.run) !== "test" ? line + " Paces here are about " + h.pct + "% slower for today's heat." : line;
+  }
+  function runGuidePaces(day) {
+    const kind = E.runKind(day.run), k = heatK();
+    let f = E.runFacts(st, day.idx);
+    if (k > 1) f = Object.assign({}, f, { easy: f.easy && { sec: Math.round(f.easy.sec * k), n: f.easy.n }, goal: f.goal && { sec: f.goal.sec, pace: Math.round(f.goal.pace * k) } });
     const easy = f.easy ? "Your easy pace lately is about " + perMile(f.easy.sec) + " (the middle of your last " + f.easy.n + " easy outings)." : "";
     const goal = f.goal ? "Your goal marathon pace is " + perMile(f.goal.pace) + " (" + E.fmtClock(f.goal.sec) + " for the marathon)." : "";
     if (kind === "test") {
       const last = f.tests[f.tests.length - 1];
-      return last ? "Your last mile test: " + E.fmtClock(last.sec) + ", on " + dateLong(last.date) + "." : "";
+      return last ? "Your last mile test: " + ranWords(last) + ", on " + dateLong(last.date) + "." : "";
     }
     // the hard parts' target paces, from the latest prediction (the workbook sets them by effort)
-    const rp = racePaces(), src = rp ? (rp.from === "half" ? "your half-marathon trial" : "your latest mile test") : "", d = day.run.detail || "";
+    let rp = racePaces();
+    if (rp && k > 1) rp = Object.assign({}, rp, { k5: rp.k5 * k, k10: rp.k10 * k, half: rp.half * k, mar: rp.mar * k, marSlow: rp.marSlow * k });
+    const src = rp ? (rp.from === "half" ? "your half-marathon trial" : "your latest mile test") : "", d = day.run.detail || "";
     const easyParts = easy ? " " + easy + " Keep the easy parts at that pace or slower." : "";
     const marPace = goal || (rp ? "From " + src + ", marathon pace would be about " + E.fmtClock(rp.mar) + " to " + perMile(rp.marSlow) + ". A goal time (Progress, Your running) gives one pace." : "");
     const tempo = rp ? "Tempo is comfortably hard: about " + E.fmtClock(rp.k10) + " to " + perMile(rp.half) + ", between your 10K and half-marathon paces (from " + src + ")." : "";
@@ -1338,7 +1606,7 @@
       const lo = Math.min.apply(null, tests.map(function (q) { return q.sec; })), hi = Math.max.apply(null, tests.map(function (q) { return q.sec; })), span = Math.max(1, hi - lo);
       const W = 320, H = 118, L = 22, R = 40, T = 20, B = 24, w0 = tests[0].week, w1 = tests[tests.length - 1].week;
       const x = function (q, i) { return L + (W - L - R) * (w1 > w0 ? (q.week - w0) / (w1 - w0) : tests.length === 1 ? 0.5 : i / (tests.length - 1)); };
-      const y = function (v) { return T + (H - T - B) * ((v - lo) / span); };
+      const y = function (v) { return hi === lo ? T + (H - T - B) / 2 : T + (H - T - B) * ((v - lo) / span); };   // (all level: across the middle)
       const first = tests[0], last = tests[tests.length - 1], band = (W - L - R) / Math.max(1, tests.length - 1);
       const label = "Mile test times from week " + first.week + " to week " + last.week + ": " + E.fmtClock(first.sec) + " to " + E.fmtClock(last.sec);
       html += '<div class="chart" style="margin-top:6px"><svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(label) + '">' +
@@ -1353,12 +1621,13 @@
       html += '<text x="' + x(first, 0).toFixed(1) + '" y="' + (y(first.sec) - 9).toFixed(1) + '" text-anchor="middle" class="tick">' + E.fmtClock(first.sec) + "</text>" +
         '<text x="' + (x(last, tests.length - 1) + 9).toFixed(1) + '" y="' + (y(last.sec) + 4).toFixed(1) + '" class="val">' + E.fmtClock(last.sec) + "</text></svg></div>";
       const gain = first.sec - last.sec;
-      html += '<p class="small" style="margin:2px 0 6px">Your mile test at each checkpoint. Higher is faster. ' +
+      html += '<p class="small" style="margin:2px 0 6px">Your mile test at each checkpoint. Higher is faster. ' + (tests.some(function (q) { return q.hot; }) ? "Tests run in the heat are drawn at their cool-day time. " : "") +
         (gain > 0 ? E.fmtClock(gain) + " faster than your first." : gain < 0 ? E.fmtClock(-gain) + " slower than your first." : "Level with your first.") + "</p>";
     }
     html += tests.slice().reverse().map(function (q, i, all) {
       const before = all[i + 1], d = before ? before.sec - q.sec : 0;
-      return '<div class="listrow"><span>Mile test, week ' + q.week + "<small> &middot; " + dateLong(q.date) + "</small></span><span>" + E.fmtClock(q.sec) +
+      return '<div class="listrow"><span>Mile test, week ' + q.week + "<small> &middot; " + dateLong(q.date) + (q.hot ? " &middot; in the heat, about " + E.fmtClock(q.sec) + " on a cool day" : "") +
+        "</small></span><span>" + E.fmtClock(q.ran || q.sec) +
         (before && d ? ' <small class="' + (d > 0 ? "ok" : "bad") + '">' + (d > 0 ? "&minus;" : "+") + E.fmtClock(Math.abs(d)) + "</small>" : "") + "</span></div>";
     }).join("");
     const half = st.runs.filter(function (r) { return r.idx != null && E.runKind(E.planDay(r.idx).run) === "half" && r.durationSec; }).pop();
@@ -1371,12 +1640,14 @@
   /** Race times predicted from the half-marathon trial or the latest mile test, the marathon as a range, and how the
       goal time compares. */
   function hoursMin(sec) { const m = Math.round(sec / 60); return Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0"); }
+  /** A time run in the heat, as run, with what it counts as: "8:46 in the heat (about 8:22 on a cool day)". */
+  function ranWords(q) { return E.fmtClock(q.ran || q.sec) + (q.hot ? " in the heat (about " + E.fmtClock(q.sec) + " on a cool day)" : ""); }
   function predictCard(t) {
     const pr = E.predictRaces(st), f = E.runFacts(st, Math.max(0, E.daysBetween(WB.start, t)));
     if (!pr) return "";
     const mar = pr.races[pr.races.length - 1];
     let html = '<div class="card"><div class="eyebrow">Race times, predicted</div><p class="small" style="margin:4px 0 4px">From your ' +
-      (pr.from === "half" ? "half-marathon trial" : "mile test") + " in week " + pr.week + ", " + E.fmtClock(pr.sec) + ".</p>";
+      (pr.from === "half" ? "half-marathon trial" : "mile test") + " in week " + pr.week + ", " + ranWords(pr) + ".</p>";
     html += pr.races.filter(function (r) { return Math.abs(r.miles / pr.miles - 1) > 0.05; }).map(function (r) {
       return '<div class="listrow"><span>' + r.name + "</span><span>" + (r.slow ? hoursMin(r.sec) + " to " + hoursMin(r.slow) : E.fmtClock(r.sec)) + "</span></div>";
     }).join("");
@@ -1418,9 +1689,9 @@
         return '<div class="listrow"><span>' + E.fmtClock(x.at) + "</span><span>near mile " + Math.round(x.mi) + "</span></div>";
       }).join("") +
       '<div class="eyebrow" style="margin-top:14px">Race week</div><ul class="tips">' +
-      "<li><b>Tuesday:</b> lay out your race kit: shoes, clothes, socks and fuel you have used on long runs" + (sm.miles ? " (your shoes have " + Math.round(sm.miles) + " miles on them; 50 to 100 is best)" : "") + ".</li>" +
-      "<li><b>Thursday:</b> eat well, drink, and sleep early on Friday.</li>" +
-      "<li><b>Friday:</b> 15 minutes of gentle mobility only; drink, and a carb-rich dinner.</li>" +
+      "<li><b>" + wd(1) + ":</b> lay out your race kit: shoes, clothes, socks and fuel you have used on long runs" + (sm.miles ? " (your shoes have " + Math.round(sm.miles) + " miles on them; 50 to 100 is best)" : "") + ".</li>" +
+      "<li><b>" + wd(3) + ":</b> eat well, drink, and sleep early on " + wd(4) + ".</li>" +
+      "<li><b>" + wd(4) + ":</b> 15 minutes of gentle mobility only; drink, and a carb-rich dinner.</li>" +
       "<li><b>Race morning:</b> the breakfast you had before your long runs. Nothing new on race day.</li></ul>" +
       '<p class="small muted" style="margin-top:8px">On a hot day or a hilly course, aim slower.</p>' +
       '<button class="btn" style="margin-top:12px" data-a="closeSheet">Close</button>';
@@ -1654,7 +1925,7 @@
       const list = pr.sets.filter(function (x) { return x.group === g; }).sort(function (a, b) { return a.name < b.name ? -1 : 1; });
       if (!list.length) return;
       html += '<div class="eyebrow" style="margin-top:14px">Best set: ' + esc(E.GROUPS[g]) + "</div>" + list.map(function (x) {
-        return recRow(esc(x.name), esc(E.fmtDose(x.best, x.unit)), dateLong(x.date), x.key);
+        return recRow(esc(x.name), esc(E.fmtDose(x.best, x.unit) + (x.weight != null ? " at " + E.fmtWeight(x.weight, x.load) : "")), dateLong(x.date), x.key);
       }).join("");
     });
     if (!runRows && !pr.tests.length && !pr.sets.length) html += "<p>Records appear here as you train.</p>";
@@ -1670,9 +1941,9 @@
       if (r.distanceMi) bits.push(r.distanceMi + " mi");
       if (r.durationSec) bits.push(E.fmtClock(r.durationSec));
       if (r.paceSec && !r.test) bits.push(E.fmtClock(r.paceSec) + "/mi");
-      return '<div class="listrow"><span>' + esc(KIND_WORDS[kind] || r.title || "Run") + "<small> &middot; " + dateLong(r.date) + '</small></span><span class="' + (r.verdict === "short" ? "bad" : "") + '">' + esc(bits.join(" · ")) + "</span></div>";
+      return '<button class="listrow" data-a="runFix" data-v="' + st.runs.indexOf(r) + '" aria-label="' + esc((KIND_WORDS[kind] || r.title || "Run") + ", " + dateLong(r.date) + ", " + bits.join(", ") + ". Change or delete") + '"><span>' + esc(KIND_WORDS[kind] || r.title || "Run") + "<small> &middot; " + dateLong(r.date) + '</small></span><span class="' + (r.verdict === "short" ? "bad" : "") + '">' + esc(bits.join(" · ")) + "</span></button>";
     }).join("");
-    openSheet(html + '<button class="btn" style="margin-top:14px" data-a="closeSheet">Close</button>');
+    openSheet(html + (st.runs.length ? '<p class="small" style="margin-top:8px">Tap a run to change or delete it.</p>' : "") + '<button class="btn" style="margin-top:14px" data-a="closeSheet">Close</button>');
   }
   function goalSheet(note) {
     const g = st.settings.goalSec;
@@ -1717,12 +1988,16 @@
   };
   function fmtLoad(n) { return Math.round(n).toLocaleString("en-US"); }
   function loadWords(L, t) {
-    if (L.level === "low" && E.planDay(Math.max(0, Math.min(E.TOTAL_DAYS - 1, E.daysBetween(WB.start, t)))).cutback) return ["Lighter than usual", "muted", "A cutback week, as planned: lighter, so the work of the weeks before can sink in."];
+    const idx = Math.max(0, Math.min(E.TOTAL_DAYS - 1, E.daysBetween(WB.start, t)));
+    const raced = st.runs.some(function (r) { return (r.race || (r.idx != null && E.runKind(E.planDay(r.idx).run) === "race")) && r.date <= t && E.daysBetween(r.date, t) < 7; });
+    if (raced && (L.level === "jump" || L.level === "high")) return ["Race week", "ok", "The marathon itself. Recover now: walks, sleep and easy days for the next week or two."];
+    if (L.level === "low" && E.planDay(idx).cutback) return ["Lighter than usual", "muted", "A cutback week, as planned: lighter, so the work of the weeks before can sink in."];
+    if (L.level === "high" && idx >= 7 && E.planDay(idx - 7).cutback) return ["Higher than usual", "held-ink", "The week after a cutback, as planned: back to the plan's usual work. Sleep and easy days matter now."];
     return LOAD_WORDS[L.level] || null;
   }
   function loadCard(t) {
     if (t < WB.start || (!st.history.length && !st.runs.length)) return "";
-    const L = E.trainingLoad(st, t), now = Math.max(1, Math.min(52, Math.floor(E.daysBetween(WB.start, t) / 7) + 1)), from = Math.max(1, now - 7);
+    const L = E.trainingLoad(st, t), now = Math.max(1, Math.min(52, Math.floor(E.daysBetween(WB.start, t) / 7) + 1)), from = Math.min(now, Math.max(firstWeek(), now - 7));
     // each week's usual, the average of the 3 weeks before it, once there were 3 weeks of training before it
     const firstDate = E.sessionLoads(st).reduce(function (m, x) { return !m || x.date < m ? x.date : m; }, null);
     const firstW = firstDate ? Math.floor(E.daysBetween(WB.start, firstDate) / 7) + 1 : 99, byW = {};
@@ -1775,7 +2050,7 @@
   }
   function milesCard(t) {
     const now = Math.max(1, Math.min(52, Math.floor(E.daysBetween(WB.start, t) / 7) + 1)), rows = [];
-    for (let w = Math.max(1, now - 7); w <= now; w++) {
+    for (let w = Math.min(now, Math.max(firstWeek(), now - 7)); w <= now; w++) {
       const done = st.runs.filter(function (r) { return r.week === w; }).reduce(function (s, r) { return s + (r.distanceMi || 0); }, 0), plan = WB.weeks[w - 1].miles || 0;
       rows.push({ w: w, v: done, plan: plan, tip: "Week " + w + ": " + done.toFixed(1) + " mi run" + (plan ? ", " + plan + " planned" : "") });
     }
@@ -1801,7 +2076,7 @@
     let from = 1;
     while (from < 52 && !planLong(from)) from++;
     const rows = [];
-    for (let w = Math.max(1, now - 11); w <= now; w++) {
+    for (let w = Math.min(now, Math.max(firstWeek(), now - 11)); w <= now; w++) {
       const v = longest[w] || 0, plan = planLong(w);
       rows.push({ w: w, v: v, plan: plan, tip: "Week " + w + ": " + (v ? "longest run " + (Math.round(v * 10) / 10) + " mi" : "no run with a distance") + (plan ? ", plan " + plan + " mi" : "") });
     }
@@ -1832,7 +2107,7 @@
     return [
       a("first", "check", "First workout", "Finish a workout", workouts, 1),
       a("run1", "road", "First run", "Record a run", st.runs.length, 1),
-      a("streak3", "flame", "3 in a row", "Train 3 days in a row (Sundays don't break it)", best, 3),
+      a("streak3", "flame", "3 in a row", "Train 3 days in a row (rest days don't break it)", best, 3),
       a("streak7", "flame", "7 in a row", "Train 7 days in a row", best, 7),
       a("streak21", "flame", "21 in a row", "Train 21 days in a row", best, 21),
       a("perfect", "star", "Clean sheet", "Meet every goal in one workout", perfect ? 1 : 0, 1),
@@ -1910,11 +2185,12 @@
 
     const shorts = [];
     st.history.slice().reverse().forEach(function (h) {
-      h.items.forEach(function (it) { if (it.result === "short") shorts.push({ date: h.date, it: it }); });
+      h.items.forEach(function (it) { if (it.result === "short" && !E.partDone(it)) shorts.push({ date: h.date, it: it }); });
     });
     if (shorts.length) {
       html += '<div class="card"><div class="eyebrow">Fell short</div>' + shorts.slice(0, 8).map(function (x) {
         return '<div class="listrow"><span>' + esc(x.it.name) + "</span><span>" + dateLong(x.date) + ": " + esc(x.it.sets.join(", ")) + " of " + x.it.goal +
+          (x.it.weight != null ? " at " + esc(E.fmtWeight(x.it.weight, x.it.load)) : "") +
           (x.it.planned ? ", " + x.it.sets.length + " of " + plural(x.it.planned, "set") : "") + "</span></div>";
       }).join("") + "</div>";
     }
@@ -1953,7 +2229,19 @@
       if (ui.later && ui.later[g]) html += later.map(exRow).join("");
       else html += '<button class="listrow" data-a="laterShow" data-v="' + g + '" aria-expanded="false"><span class="muted">' + plural(later.length, "more exercise") + " in later tiers</span><span>Show</span></button>";
     });
+    // the gym's: those done so far, the rest folded
+    if (gymMode() || st.history.some(function (h) { return h.mode === "gym"; })) {
+      const known = doneKeys(), keys = Object.keys(E.GYM.ex), done = keys.filter(function (k) { return known[k]; }), rest = keys.filter(function (k) { return !known[k]; });
+      html += '<h3 style="margin-top:12px">Gym</h3>' + done.map(gymExRow).join("");
+      if (rest.length) html += ui.later && ui.later.gym ? rest.map(gymExRow).join("") : '<button class="listrow" data-a="laterShow" data-v="gym" aria-expanded="false"><span class="muted">' +
+        plural(rest.length, done.length ? "more gym exercise" : "gym exercise") + " not done yet</span><span>Show</span></button>";
+    }
     return html + "</div>";
+  }
+  function gymExRow(k) {
+    const g = E.gymOf(st, k), done = lastTime(k);
+    return '<button class="listrow" data-a="howto" data-key="' + k + '"><span>' + esc(WB.exercises[k].name) + "</span><span>" + (g.top ? '<span class="ok">Topped</span>' : esc(goalWords(k))) +
+      (done && done.best ? "<small>best " + esc(done.weight != null ? done.bestText : String(done.best)) + "</small>" : "") + "</span></button>";
   }
   function exRow(k) {
     const open = E.isUnlocked(st, k), lv = E.LEVELS[k], tierNo = E.GROUP_BANDS[lv.group].indexOf(lv.band) + 1, done = open ? lastTime(k) : null;
@@ -1965,6 +2253,7 @@
   function viewSettings() {
     const stt = st.settings;
     let html = '<div class="head"><div><h1>Settings</h1></div></div>';
+    html += planCard();
     html += '<div class="card"><div class="eyebrow">How the plan works</div><p class="small" style="margin:4px 0 10px">Missed days, goals, tiers and tests, runs ' +
       "and your records, in short.</p>" + '<button class="btn" data-a="guide">Read it</button></div>';
     html += '<div class="card"><div class="eyebrow">Cues</div>' +
@@ -1981,6 +2270,15 @@
       '<p class="small" style="margin:8px 0 6px">As planned is 60 to 90 seconds between sets and 30 to 45 on core and posture work. The app still stretches or trims rests so you finish on time.</p>' +
       '<button class="switch" data-a="toggle" data-v="pacer">Count my reps<em class="' + (stt.pacer ? "on" : "") + '">' + (stt.pacer ? "On" : "Off") + "</em></button>" +
       '<p class="small" style="margin-top:6px">Counts each rep at a steady pace, in step with the figure, and tells you when you reach the goal.</p></div>';
+    const gs = E.gymSet(st);
+    html += '<div class="card" id="gymcard"><div class="eyebrow">Your gym</div><p class="small" style="margin:4px 0 10px">Any workout can be done in your gym instead: switch it to Gym on Today. ' +
+      "It plans with dumbbells, an adjustable bench, a cable tower with a rope, handles and a pull-up bar, stability balls and mats, and the boxing trainer, and uses the treadmill tips on run days.</p>" +
+      '<div class="goalrow"><span>Heaviest dumbbells</span><button data-a="dbMax" data-v="-1" aria-label="Lighter">&minus;</button><b>' + gs.dbMax + ' lb</b><button data-a="dbMax" data-v="1" aria-label="Heavier">+</button></div>' +
+      '<div class="seglabel">The cable stack goes up in</div><div class="seg" role="group" aria-label="Cable stack steps">' + [5, 10].map(function (v) {
+        return '<button class="' + (gs.cableStep === v ? "on" : "") + '" data-a="cableStep" data-v="' + v + '" aria-pressed="' + (gs.cableStep === v) + '">' + v + " lb</button>";
+      }).join("") + "</div>" +
+      '<p class="small" style="margin-top:8px">Weights go up by themselves: once every set reaches the top of its reps, by 5 lb on dumbbells or one step on the cable, and the reps start again. ' +
+      "Tiers and checkpoint tests come from the Calisthenics workouts.</p></div>";
     html += '<div class="card"><div class="eyebrow">Running</div><button class="switch" data-a="goal">Marathon goal time<em class="' + (stt.goalSec ? "on" : "") + '">' +
       (stt.goalSec ? E.fmtClock(stt.goalSec) : "Not set") + "</em></button>" +
       '<p class="small" style="margin-top:6px">Optional. With a goal time, marathon-pace days show the pace it means' + (stt.goalSec ? ": " + perMile(Math.round(stt.goalSec / 26.2188)) : "") + ".</p>" +
@@ -1988,7 +2286,7 @@
       '<p class="small" style="margin-top:6px">Most pairs last 300 to 500 miles. The app counts your runs on the pair you are in.</p></div>';
     const rems = REMIND_ROWS.filter(function (r) { return remindOf(r[0]).on; }).map(function (r) { return r[1].toLowerCase() + " at " + clock12(remindOf(r[0]).at); });
     html += '<div class="card"><div class="eyebrow">Reminders</div><p class="small" style="margin:4px 0 10px">The app cannot remind you while it is closed. Your iPhone\'s Calendar can: ' +
-      "training days, the daily posture snack and Sunday's review, at times you pick." +
+      "training days, the daily posture snack and the weekly review, at times you pick." +
       (stt.remindMade ? " Calendar file made " + dateLong(stt.remindMade) + (rems.length ? ": " + rems.join(", ") : "") + "." : "") + "</p>" +
       '<button class="btn" data-a="remind">' + (stt.remindMade ? "Change reminders" : "Set up reminders") + "</button></div>";
     if (FIG) {
@@ -2084,7 +2382,16 @@
     const it = s.items[st0.item];
     return stage(it.key, repPace(it), true) +
       '<div class="s-title">' + esc(it.name) + "</div>" +
-      '<div class="s-meta">' + (s.items.length > 1 ? "Exercise " + (st0.item + 1) + " of " + s.items.length + " &middot; " : "") + "Set " + st0.set + " of " + it.sets + " &middot; " + esc(E.GROUPS[it.group]) + (it.easyDay ? " &middot; Easier day" : it.eased ? " &middot; Eased goal" : "") + "</div>";
+      '<div class="s-meta">' + (s.items.length > 1 ? "Exercise " + (st0.item + 1) + " of " + s.items.length + " &middot; " : "") + "Set " + st0.set + " of " + it.sets + " &middot; " + esc(E.GROUPS[it.group]) + (it.easyDay ? " &middot; Easier day" : it.eased ? " &middot; Eased goal" : "") +
+      (st0.set === 1 && st.history.length && !doneKeys()[it.key] ? '<br><b class="ok">New to you:</b> How to, on the figure, shows it step by step.' : "") + "</div>" + weightRow(it);
+  }
+  /** A gym exercise's weight on its set screen, with - and + for the sets still to come (the rack is missing a pair, or
+      it is clearly too light or too heavy today). */
+  function weightRow(it) {
+    if (!it.gym || it.weight == null) return "";
+    const w = it.cur != null ? it.cur : it.weight;
+    return '<div class="wtrow"><button data-a="wtStep" data-v="-1" aria-label="Lighter">&minus;</button><b>' + esc(cap(weightWords(w, it.load))) + "</b>" +
+      '<button data-a="wtStep" data-v="1" aria-label="Heavier">+</button></div>';
   }
 
   function renderSession() {
@@ -2108,20 +2415,24 @@
 
   /** The last time this exercise was done, and the best single set so far, from the saved workouts. */
   function lastTime(key) {
-    let last = null, best = 0;
+    let last = null, best = null;
     st.history.forEach(function (h) {
       h.items.forEach(function (x) {
         if (x.key !== key || !x.sets.length) return;
-        last = { date: h.date, sets: x.sets };
-        x.sets.forEach(function (v) { if (v > best) best = v; });
+        last = { date: h.date, sets: x.sets, weight: x.weight != null ? x.weight : null, load: x.load || null };
+        const b = E.bestSet(x);
+        if (b && (!best || b.score > best.score)) best = b;
       });
     });
-    return last ? { date: last.date, sets: last.sets, best: best } : null;
+    // best: the most reps (or seconds) in a set; with a weight, the heaviest set's (score orders them, text says it)
+    return last ? { date: last.date, sets: last.sets, weight: last.weight, load: last.load, best: best ? best.n : 0, score: best ? best.score : 0, bestText: best ? best.text : "" } : null;
   }
   function lastLine(key) {
-    const l = lastTime(key);
-    if (!l) return '<div class="lasttime">First time for this one. Find your level.</div>';
-    return '<div class="lasttime">Last time <b>' + l.sets.join(" &middot; ") + "</b> on " + dateLong(l.date) + (l.best ? '<span>Best ' + l.best + "</span>" : "") + "</div>";
+    const l = lastTime(key), note = (st.exNotes || {})[key];
+    const mine = note ? '<div class="exnote"><b>Your note</b> ' + esc(note) + "</div>" : "";
+    if (!l) return '<div class="lasttime">First time for this one. Find your level.</div>' + mine;
+    return '<div class="lasttime">Last time <b>' + l.sets.join(" &middot; ") + "</b>" + (l.weight != null ? " at " + esc(E.fmtWeight(l.weight, l.load)) : "") + " on " + dateLong(l.date) +
+      (l.best ? '<span>Best ' + (l.weight != null ? esc(l.bestText) : l.best) + "</span>" : "") + "</div>" + mine;
   }
   const PACER_LEAD = 3; // seconds of "ready" before the count starts
   function repSet(s, step) {
@@ -2132,7 +2443,7 @@
       lastLine(it.key) +
       '<button class="optpill' + (counting ? " on" : "") + '" data-a="pacer" aria-pressed="' + counting + '">' + (counting ? "Counting your reps" : "Count my reps") + "</button></div>" +
       '<div class="s-actions stack"><button class="btn primary" data-a="repMet">Met goal</button><div class="row"><button class="btn warn" data-a="repAsk" data-v="short">Fell short</button><button class="btn" data-a="repAsk" data-v="beat">Beat it</button></div>' +
-      '<button class="btn ghost" data-a="skipEx">Skip this exercise</button></div>';
+      '<button class="btn ghost" data-a="skipEx">' + (swapChoices(s, step).length ? "Skip or swap this exercise" : "Skip this exercise") + "</button></div>";
   }
   /** The rep count: after a short lead-in, one rep every so many seconds, in step with the figure. */
   function updatePacer(s, v) {
@@ -2169,7 +2480,8 @@
   function timedSet(s, step) {
     const it = s.items[step.item];
     return setHeader(s, step) + '<div class="s-goal"><div class="big" id="sTime">0</div><div class="lab" id="sPhase"></div>' + lastLine(it.key) + "</div>" +
-      '<div class="s-actions stack"><button class="btn warn" data-a="holdStop">Stopped early</button><button class="btn ghost" data-a="skipEx">Skip this exercise</button></div>';
+      '<div class="s-actions stack"><button class="btn warn" data-a="holdStop">Stopped early</button><button class="btn ghost" data-a="skipEx">' +
+      (swapChoices(s, step).length ? "Skip or swap this exercise" : "Skip this exercise") + "</button></div>";
   }
   function restScreen(s, step) {
     const last = RUNNER.lastSet(s), next = RUNNER.nextWork(s);
@@ -2181,11 +2493,12 @@
     }
     // what comes next, already moving, so the rest is also a look at the next exercise
     const nextKey = next.type === "set" ? next.item.key : next.key || null;
-    html += '<div class="nextup">' + (nextKey && hasFig(nextKey) ? stage(nextKey, 0, true, true) : "");
+    html += '<div class="nextup">' + (nextKey && (hasFig(nextKey) || isGym(nextKey)) ? stage(nextKey, 0, true, true) : "");
     if (next.type === "set") {
       const n = s.items.indexOf(next.item);
       html += '<div class="nm"><span class="eyebrow">Up next</span>' + esc(next.item.name) + "<small>" + (next.set === 1 && n >= 0 && s.items.length > 1 ? "Exercise " + (n + 1) + " of " + s.items.length + " &middot; " : "") +
-        "Set " + next.set + " of " + next.item.sets + " &middot; " + esc(E.fmtDose(next.item.goal, next.item.unit)) + "</small></div>";
+        "Set " + next.set + " of " + next.item.sets + " &middot; " + esc(E.fmtDose(next.item.goal, next.item.unit)) +
+        (next.item.weight != null ? " at " + esc(E.fmtWeight(next.item.cur != null ? next.item.cur : next.item.weight, next.item.load)) : "") + "</small></div>";
     }
     else if (next.type === "guide") html += '<div class="nm"><span class="eyebrow">Up next</span>' + esc(next.label) + "<small>" + (EXTRAS[next.phase] ? EXTRAS[next.phase].title : next.phase === "cool" ? "Cool-down" : "Warm-up") + "</small></div>";
     else if (next.type === "test") html += '<div class="nm"><span class="eyebrow">Up next</span>' + esc(next.label) + "<small>Checkpoint test</small></div>";
@@ -2262,9 +2575,11 @@
       let nowTotal = 0, thenTotal = 0, compared = 0;
       s.items.forEach(function (it) {
         const logs = it.logs.filter(Boolean), was = lastTime(it.key);
-        const top = logs.reduce(function (m, l) { return Math.max(m, l.actual); }, 0);
-        if (was && top > was.best) bests.push(esc(it.name) + " " + esc(E.fmtDose(top, it.unit)));
-        if (was && logs.length) {
+        const b = E.bestSet({ sets: logs.map(function (l) { return l.actual; }), ws: logs.map(function (l) { return l.w != null ? l.w : it.weight; }), weight: it.weight, gym: it.gym, load: it.load, unit: it.unit });
+        if (was && b && b.score > was.score) bests.push(esc(it.name) + " " + esc(b.text));
+        // (a gym exercise done at another weight than last time is not compared by its reps)
+        const sameWeight = it.weight == null || (logs.length && was && was.weight === (logs[logs.length - 1].w != null ? logs[logs.length - 1].w : it.weight));
+        if (was && logs.length && sameWeight) {
           compared++;
           nowTotal += logs.reduce(function (t, l) { return t + l.actual; }, 0);
           thenTotal += was.sets.slice(0, logs.length).reduce(function (t, v) { return t + v; }, 0);
@@ -2281,9 +2596,12 @@
         const allMet = !missing && logs.every(function (l) { return l.actual >= it.goal; });
         // finished early: an exercise not started is "Not done", one part done says how many of its sets were done
         if (it.skipped || !logs.length) return '<div class="listrow"><span>' + esc(it.name) + '</span><span class="muted">' + (it.skipped ? "Skipped" : "Not done") + "</span></div>";
-        const word = allMet ? "Met" : "Short", cls = allMet ? "ok" : "bad";
-        return '<div class="listrow"><span>' + esc(it.name) + '</span><span><span class="' + cls + '">' + word + "</span> " + logs.map(function (l) { return l.actual; }).join(", ") + " of " + it.goal +
-          (missing > 0 ? "<small> &middot; " + logs.length + " of " + plural(it.sets, "set") + "</small>" : "") + "</span></div>";
+        // every set done met: Met; a set fell short: Short; the sets done all met but some were left: Part done (not red)
+        const part = missing > 0 && logs.every(function (l) { return l.actual >= it.goal; });
+        const word = allMet ? "Met" : part ? "Part done" : "Short", cls = allMet ? "ok" : part ? "part" : "bad";
+        const lw = logs.length && logs[logs.length - 1].w != null ? logs[logs.length - 1].w : it.weight;
+        return '<div class="listrow"><span>' + esc(it.name) + (lw != null ? '<small class="wl">' + esc(E.fmtWeight(lw, it.load)) + "</small>" : "") + '</span><span><span class="' + cls + '">' + word + "</span> " +
+          logs.map(function (l) { return l.actual; }).join(", ") + " of " + it.goal + (missing > 0 ? "<small> &middot; " + logs.length + " of " + plural(it.sets, "set") + "</small>" : "") + "</span></div>";
       }).join("") + "</div>";
       if (!s.practice) {
         html += '<p class="sub" style="margin-bottom:6px">How hard was it? (optional)</p><div class="effort">';
@@ -2325,11 +2643,13 @@
     if (step.t === "set") {
       const it = s.items[step.item];
       const dose = E.isSec(it.unit) ? "Hold " + it.goal + " seconds" + (it.unit === "sec_side" ? " each side" : "") : "Goal " + it.goal + (it.unit === "side" ? " each side" : "");
-      Cues.say(it.name + ". Set " + step.set + " of " + it.sets + ". " + dose + ".");
+      // (a gym exercise: its weight too, on its first set, so the dumbbells are the right ones)
+      const w = it.weight != null && step.set === 1 ? " " + cap(sayWeight(it.cur != null ? it.cur : it.weight, it.load)) + "." : "";
+      Cues.say(it.name + "." + w + " Set " + step.set + " of " + it.sets + ". " + dose + ".");
     } else if (step.t === "rest") {
       const next = RUNNER.nextWork(s);
       let text = "Rest " + s.restSeconds + " seconds.";
-      if (next.type === "set" && next.set === 1) text += " Next, " + next.item.name + ".";
+      if (next.type === "set" && next.set === 1) text += " Next, " + next.item.name + (next.item.weight != null ? ", " + sayWeight(next.item.weight, next.item.load) : "") + ".";
       Cues.say(text);
     } else if (step.t === "guide") {
       Cues.say(step.label + (step.unit === "reps" ? ", " + step.amount + " reps." : "."));
@@ -2387,22 +2707,274 @@
     announce(st.active);
   }
 
-  function resultsSheet(report, tierUps) {
-    let html = "<h2>Saved</h2>";
+  function resultsSheet(report, tierUps, when) {
+    let html = "<h2>Saved" + (when && when !== today() ? " for " + esc(dateLong(when)) : "") + "</h2>";
     (tierUps || []).forEach(function (g) { html += '<div class="banner act"><b>' + esc(E.GROUPS[g]) + " test earned</b>It opens your next " + esc(E.GROUPS[g]) + " workout.</div>"; });
-    const rises = report.items.filter(function (i) { return i.result === "met" && i.next > i.goal; });
-    const repeats = report.items.filter(function (i) { return i.result === "short"; });
-    if (rises.length) html += '<div class="eyebrow good">Goals going up</div>' + rises.map(function (i) { return '<div class="listrow"><span>' + esc(i.name) + "</span><span>" + esc(E.fmtDose(i.next, i.unit)) + "</span></div>"; }).join("");
-    if (repeats.length) html += '<div class="eyebrow" style="margin-top:10px">Repeat next time</div>' + repeats.map(function (i) { return '<div class="listrow"><span>' + esc(i.name) + "</span><span>" + esc(E.fmtDose(i.goal, i.unit)) + "</span></div>"; }).join("");
-    if (!rises.length && !repeats.length) html += "<p>All logged.</p>";
+    const nextWords = function (i) { return E.fmtDose(i.next, i.unit) + (i.nextWeight != null ? " at " + E.fmtWeight(i.nextWeight, i.load) : ""); };
+    const heavier = report.items.filter(function (i) { return i.heavier; });
+    const rises = report.items.filter(function (i) { return i.result === "met" && i.next > i.goal && !i.heavier && !i.chose; });
+    const chose = report.items.filter(function (i) { return i.chose; });
+    const repeats = report.items.filter(function (i) { return i.result === "short" && !i.chose; });
+    if (heavier.length) html += '<div class="eyebrow good">Heavier next time</div>' + heavier.map(function (i) { return '<div class="listrow"><span>' + esc(i.name) + "</span><span>" + esc(nextWords(i)) + "</span></div>"; }).join("");
+    if (rises.length) html += '<div class="eyebrow good"' + (heavier.length ? ' style="margin-top:10px"' : "") + ">Goals going up</div>" + rises.map(function (i) { return '<div class="listrow"><span>' + esc(i.name) + "</span><span>" + esc(nextWords(i)) + "</span></div>"; }).join("");
+    if (chose.length) html += '<div class="eyebrow" style="margin-top:10px">Your weight from now on</div>' + chose.map(function (i) { return '<div class="listrow"><span>' + esc(i.name) + "</span><span>" + esc(nextWords(i)) + "</span></div>"; }).join("");
+    if (repeats.length) html += '<div class="eyebrow" style="margin-top:10px">Repeat next time</div>' + repeats.map(function (i) { return '<div class="listrow"><span>' + esc(i.name) + "</span><span>" + esc(E.fmtDose(i.goal, i.unit) + (i.weight != null ? " at " + E.fmtWeight(i.weight, i.load) : "")) + "</span></div>"; }).join("");
+    if (!rises.length && !repeats.length && !heavier.length && !chose.length) html += "<p>All logged.</p>";
     html += '<button class="btn primary" style="margin-top:14px" data-a="closeSheet">Done</button>';
+    const last = st.history[st.history.length - 1];
+    if (last && last.logged && last.undo) html += '<button class="btn ghost" style="margin-top:8px" data-a="undoAsk">Undo: saved by mistake</button>';
     openSheet(html);
   }
 
+  // ------------------------------------------------------------ running in the heat
+  const toF = function (v) { return metric() ? v * 9 / 5 + 32 : v; }, fromF = function (f) { return metric() ? Math.round((f - 32) * 5 / 9) : Math.round(f); };
+  /** What the temperature and dew point typed mean for today's paces, for the sheet's live line. */
+  function heatRead() {
+    const tEl = $("#heatT"), dEl = $("#heatD");
+    if (!tEl) return null;
+    const t = parseFloat(tEl.value), d = parseFloat(dEl.value);
+    if (isNaN(t) || toF(t) < 20 || toF(t) > 125) return null;
+    const a = E.heatAdjust(toF(t), isNaN(d) ? undefined : toF(d));
+    return Object.assign(a, { t: Math.round(toF(t)), dp: isNaN(d) ? null : Math.round(toF(d)) });
+  }
+  function heatVerdict() {
+    const box = $("#heatVerdict"), btn = $("#heatSave");
+    if (!box) return;
+    const a = heatRead(), u = metric() ? "°C" : "°F";
+    if (btn) btn.disabled = !a;
+    if (!a) { box.className = "verdict"; box.innerHTML = "<b>Waiting for the temperature</b>In " + u + ", from the Weather app."; return; }
+    const at = racePaces(), ex = at ? Math.round(at.mar) : 600;
+    const word = "Temperature plus dew point: " + a.sum + " (in °F)" + (a.dewGuessed ? ", taking a middling dew point" : "") + ". ";
+    if (a.tooHot) { box.className = "verdict short"; box.innerHTML = "<b>Too hot for hard running</b>" + esc(word) + "Make it an easy run, or run when it is cooler. Paces about 10% slower."; return; }
+    if (!a.pct) { box.className = "verdict met"; box.innerHTML = "<b>No change needed</b>" + esc(word) + "Run today's paces as they are."; return; }
+    box.className = "verdict"; box.innerHTML = "<b>About " + a.pct + "% slower</b>" + esc(word) + "Every pace today slows to match: " + esc(E.fmtClock(ex)) + " a mile becomes " + esc(E.fmtClock(Math.round(ex * (1 + a.pct / 100)))) + ".";
+  }
+  function heatSheet() {
+    const h = heatToday(), u = metric() ? "°C" : "°F";
+    openSheet("<h2>Running in the heat</h2><p>Heat and humidity slow every runner. Give today's temperature and dew point, and the app slows today's paces " +
+      "to match (a runners' rule of thumb: add the two).</p>" +
+      '<div class="row"><label class="field"><span>Temperature (' + u + ')</span><input id="heatT" inputmode="numeric" type="text" autocomplete="off" value="' + (h ? fromF(h.t) : "") + '"></label>' +
+      '<label class="field"><span>Dew point (' + u + ')</span><input id="heatD" inputmode="numeric" type="text" autocomplete="off" placeholder="if you have it" value="' + (h && h.dp != null ? fromF(h.dp) : "") + '"></label></div>' +
+      '<p class="small" style="margin:-2px 0 10px">Both are in the iPhone\'s Weather app: the temperature at the top, the dew point under Humidity.</p>' +
+      '<div class="verdict" id="heatVerdict"></div>' +
+      '<div class="stack"><button class="btn primary" id="heatSave" data-a="heatSave">Use it for today</button>' + (h ? '<button class="btn ghost" data-a="heatClear">No adjustment today</button>' : "") +
+      '<button class="btn ghost" data-a="closeSheet">Cancel</button></div>' +
+      '<p class="small" style="margin-top:10px">Whatever the pace: drink before you are thirsty, wear light colours, and run long runs early or late. ' +
+      "Dizziness, chills, goosebumps in the heat or a headache mean stop, find shade and cool down.</p>", { locked: true });
+    heatVerdict();
+  }
+
+  // ------------------------------------------------------------ your plan: day 1, the marathon, the level to start at
+  const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  /** A weekday of a plan laid from `anchor`, by name: 0 its first day, 5 the long run, 6 rest. */
+  function wdOf(anchor, d) { return DAY_NAMES[(E.toDate(anchor).getDay() + d) % 7]; }
+  const isDay = function (v) { return /^\d{4}-\d\d-\d\d$/.test(v || ""); };
+  /** How the plan in the sheet would lie: { anchor, from, race, wait (days from day 1 to week 1, a marathon more than 52
+      weeks off), days (day 1 to the marathon) }, or { bad } saying what to change. */
+  function planFit(p) {
+    const t = today();
+    if (!isDay(p.start) || p.start < t) return { bad: "Day 1 can be today or any day after it." };
+    if (p.race) {
+      if (!isDay(p.race)) return { bad: "Pick the marathon's date." };
+      const days = E.daysBetween(p.start, p.race);
+      if (days < 28) return { bad: "The marathon needs to be at least 4 weeks after day 1." };
+      const anchor = E.addDays(p.race, -E.RACE_IDX);
+      return { anchor: anchor, from: Math.max(0, E.daysBetween(anchor, p.start)), race: p.race, wait: Math.max(0, E.daysBetween(p.start, anchor)), days: days };
+    }
+    const anchor = E.addDays(p.start, -(p.week - 1) * 7), race = E.addDays(anchor, E.RACE_IDX);
+    return { anchor: anchor, from: (p.week - 1) * 7, race: race, wait: 0, days: E.daysBetween(p.start, race) };
+  }
+  /** The sheet's line on how the plan would lie: which week day 1 is, the marathon, the weekdays, what is let go. */
+  function planFitHtml(p) {
+    const f = planFit(p);
+    if (f.bad) return ["short", "<b>Check the dates</b>" + esc(f.bad)];
+    const wk = Math.floor(f.from / 7) + 1, first = E.planDay(f.from);
+    const weekdays = "Your weeks begin on " + wdOf(f.anchor, 0) + "s: long runs on " + wdOf(f.anchor, 5) + "s, rest on " + wdOf(f.anchor, 6) + "s.";
+    const away = f.days >= 7 ? plural(Math.floor(f.days / 7), "week") + (f.days % 7 ? " and " + plural(f.days % 7, "day") : "") : plural(f.days, "day");
+    if (f.wait) {
+      const extra = f.days - E.RACE_IDX;
+      return ["", "<b>" + away + " to the marathon</b>That is " + (extra >= 7 ? plural(Math.floor(extra / 7), "week") : plural(extra, "day")) +
+        " more than the plan's 52 weeks, so week 1 begins on " + esc(dateFull(f.anchor)) + ". Until then, get ready and try a practice workout. " + weekdays];
+    }
+    let longMi = null;
+    for (let i = f.from; i < E.TOTAL_DAYS && longMi == null; i++) { const d = E.planDay(i); if (i % 7 === 5 && d.run && d.run.miles) longMi = d.run.miles; }
+    const skipped = wk > 1 || f.from % 7 ? " The plan's days before it are let go: nothing is behind." : "";
+    const hard = wk > 8 && longMi && longMi > 4 ? " Your first long run would be " + longMi + " miles: if that is more than you run now, " + (p.race ? "pick a later marathon." : "start at an earlier week.") : "";
+    return ["met", "<b>Day 1: " + esc(dateLong(p.start)) + ", week " + wk + "</b>" + (f.from % 7 || wk > 1 ? "You start with " + esc(first.title) + ". " : "") +
+      "The marathon: " + esc(dateFull(f.race)) + ", " + away + " away." + skipped + " " + weekdays + hard];
+  }
+  function planSheet() {
+    const p = ui.plan, f = planFit(p), fit = planFitHtml(p), restart = p.restart;
+    let html = "<h2>" + (restart ? "Change dates or restart" : "Start your plan") + "</h2>" +
+      "<p>Day 1 can be any day from today, and your plan's weeks begin on that weekday. The marathon is 52 weeks later, or pick its date and the plan fits to the time there is.</p>" +
+      '<label class="field"><span>Day 1</span><input id="planStart" type="date" min="' + today() + '" value="' + esc(p.start) + '"></label>';
+    if (!p.race) html += '<div class="goalrow"><span>Start at week</span><button data-a="planWeek" data-v="-1" aria-label="An earlier week">&minus;</button><b>Week ' + p.week +
+      '</b><button data-a="planWeek" data-v="1" aria-label="A later week">+</button></div><p class="small" style="margin:-4px 0 10px">Week 1 is the beginning. A later week if you are already training.</p>';
+    html += '<label class="field"><span>Marathon' + (p.race ? "" : ", 52 weeks on (or pick its date)") + '</span><input id="planRace" type="date" min="' + E.addDays(isDay(p.start) ? p.start : today(), 28) +
+      '" value="' + esc(p.race || f.race || "") + '"></label>' +
+      (p.race ? '<button class="fixlink" data-a="planRaceAuto">Put the marathon 52 weeks after day 1 instead</button>' : "") +
+      '<div class="verdict ' + fit[0] + '" id="planFit">' + fit[1] + "</div>" +
+      '<div class="eyebrow" style="margin-top:14px">Starting level</div><p class="small" style="margin:4px 0 8px">Tier 1 is the beginning. Back after a break, or already strong? ' +
+      "Start each group at the tier whose exercises you can do well. Each exercise's goal starts where you left it, or at the bottom of its range.</p>" +
+      E.GROUP_ORDER.map(function (g) {
+        const top = E.groupStatus(st, g).maxTier, chips = [];
+        for (let n = 1; n <= top; n++) chips.push('<button class="' + (p.tiers[g] === n ? "on" : "") + '" data-a="planTier" data-g="' + g + '" data-v="' + n + '" aria-pressed="' + (p.tiers[g] === n) + '" aria-label="' + esc(E.GROUPS[g]) + " tier " + n + '">' + n + "</button>");
+        return '<div class="tierpick"><span>' + esc(E.GROUPS[g]) + '</span><div class="chips">' + chips.join("") + "</div></div>";
+      }).join("") +
+      (restart ? '<p class="small" style="margin-top:12px">Your records stay: workouts, runs, personal records, photos and notes. The plan\'s days so far are set aside, and the new plan counts its own weeks.</p>' : "") +
+      '<div class="stack" style="margin-top:12px"><button class="btn primary" data-a="planGo"' + (f.bad ? " disabled" : "") + ">" + (restart ? "Restart my plan" : "Start my plan") + "</button>" +
+      '<button class="btn ghost" data-a="closeSheet">Cancel</button></div>';
+    openSheet(html, { locked: true });
+  }
+  /** The plan laid as the sheet (or Start today) has it. */
+  function planApply(p) {
+    const f = planFit(p);
+    if (f.bad) { toast(f.bad); return; }
+    const r = E.planSetup(st, { start: p.start, race: p.race || null, week: p.race ? null : p.week, tiers: p.tiers }, today());
+    ui.plan = null; ui.feel = null;
+    save(); closeSheet(); render(); window.scrollTo(0, 0);
+    const day1 = E.planDay(r.from).date;
+    toast((day1 === today() ? "Day 1 is today." : "Day 1 is " + dateLong(day1) + ". Get ready.") + " Marathon: " + dateFull(r.race) + ".");
+  }
+  /** Settings: the plan as it lies, and the way to change its dates or start it again. */
+  function planCard() {
+    const t = today(), s = E.status(st, t), from = st.from || 0, day1 = E.planDay(from).date;
+    const now = s.head != null ? E.planDay(s.head).w : 52;
+    return '<div class="card"><div class="eyebrow">Your plan</div>' +
+      '<div class="listrow"><span>Day 1</span><span>' + esc(dateFull(day1)) + "</span></div>" +
+      '<div class="listrow"><span>Up to</span><span>Week ' + now + " of 52</span></div>" +
+      '<div class="listrow"><span>Marathon</span><span>' + esc(dateFull(WB.race)) + "</span></div>" +
+      '<p class="small" style="margin:6px 0 10px">Your weeks begin on ' + wd(0) + "s: long runs on " + wd(5) + "s, rest on " + wd(6) + "s.</p>" +
+      '<button class="btn" data-a="planAsk" data-v="restart">Change dates or restart</button></div>';
+  }
+
+  // ------------------------------------------------------------ logged afterwards, on the day it was done
+  /** The days a run or a workout of plan day idx can be put on, newest first: today, or up to 6 days back, but not before
+      the day was planned, the plan's start, or the latest one of its kind already recorded (records stay in order). */
+  function whenDays(idx, kind) {
+    const t = today(), last = kind === "run" ? st.runs[st.runs.length - 1] : st.history[st.history.length - 1];
+    let lo = E.addDays(t, -6);
+    [E.planDay(idx).date, st.from != null ? E.planDay(st.from).date : null, last ? last.date : null].forEach(function (d) { if (d && d > lo) lo = d; });
+    const out = [];
+    for (let d = t; d >= lo; d = E.addDays(d, -1)) out.push(d);
+    return out.length ? out : [t];
+  }
+  function whenWord(d) { const t = today(); return d === t ? "Today" : d === E.addDays(t, -1) ? "Yesterday" : dateLong(d); }
+  /** "When was it?" as a row of days; nothing when today is the only choice. */
+  function whenRow(action, chosen, days) {
+    if (days.length < 2) return "";
+    return '<p class="sub" style="margin:2px 0 6px">When was it?</p><div class="chips when">' + days.map(function (d) {
+      return '<button class="' + (d === chosen ? "on" : "") + '" data-a="' + action + '" data-v="' + d + '" aria-pressed="' + (d === chosen) + '">' + whenWord(d) + "</button>";
+    }).join("") + "</div>";
+  }
+  /** Redraws a sheet without losing the person's place in it. */
+  function keepScroll(draw) {
+    const box = $("#sheet .sheet"), top = box ? box.scrollTop : 0;
+    draw();
+    const again = $("#sheet .sheet");
+    if (again) again.scrollTop = top;
+  }
+  const UNIT_WORD = { reps: "reps", side: "reps a side", sec: "seconds", sec_side: "seconds a side" };
+  /** A workout done without the app, logged afterwards: the exercises Today shows, each set's box filled with its goal to
+      change where it went differently. Saved as a workout here would be, so goals move the same way; a checkpoint test
+      due waits for the next workout in the app (it has its own screens). */
+  function logSheet() {
+    const L = ui.log, day = E.planDay(L.idx);
+    let html = "<h2>Log " + esc(day.title) + "</h2><p>For a workout done without the app. Change any set that went differently; leave a box empty for a set " +
+      "not done. Goals move as they would after a workout here.</p>";
+    html += whenRow("logWhen", L.when, whenDays(L.idx, "strength"));
+    if (L.w.tests.length) html += '<p class="small" style="margin:8px 0 0">' + L.w.tests.map(function (g) { return esc(E.groupStatus(st, g).name); }).join(" and ") +
+      " test" + (L.w.tests.length > 1 ? "s wait" : " waits") + " for your next workout in the app.</p>";
+    html += '<div class="logex-list">' + L.w.items.map(function (it, i) {
+      const off = !!L.skip[i];
+      return '<div class="logex' + (off ? " off" : "") + '"><div class="hd"><span class="nm">' + esc(it.name) + "<small>Goal " + it.sets + " &times; " + esc(E.fmtDose(it.goal, it.unit)) +
+        (it.weight != null ? " at " + esc(E.fmtWeight(it.weight, it.load)) : "") + "</small></span>" +
+        '<button class="chipbtn' + (off ? " on" : "") + '" data-a="logSkip" data-v="' + i + '" aria-pressed="' + off + '">' + (off ? "Not done" : "Did it") + "</button></div>" +
+        (off ? "" : '<div class="logsets">' + L.vals[i].map(function (v, n) {
+          return '<label><span>Set ' + (n + 1) + '</span><input data-log="' + i + "-" + n + '" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="4" value="' + (v == null ? "" : v) +
+            '" aria-label="' + esc(it.name) + ", set " + (n + 1) + ", " + UNIT_WORD[it.unit] + '"></label>';
+        }).join("") + "<em>" + UNIT_WORD[it.unit] + "</em>" + (it.weight != null ? '<label class="logw"><span>Weight, lb' + (it.load === "db2" ? " each" : "") + '</span><input data-logw="' + i +
+          '" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="3" value="' + (L.ws[i] == null ? "" : L.ws[i]) + '" aria-label="' + esc(it.name) + ', weight in pounds"></label>' : "") + "</div>") + "</div>";
+    }).join("") + "</div>";
+    html += '<p class="sub" style="margin:12px 0 6px">How hard was it? (optional)</p><div class="effort">';
+    for (let n = 1; n <= 10; n++) html += '<button class="' + (L.effort === n ? "on" : "") + '" data-a="logEffort" data-v="' + n + '">' + n + "</button>";
+    html += "</div>" + noteField("logNote", L.note) + (L.odd ? '<p class="bad" style="margin-top:10px">Far above the goal: ' + esc(L.odd) + ". Check them, or tap Save again to keep them.</p>" : "") +
+      '<div class="stack"><button class="btn primary" data-a="logSave">Save workout' + (L.when !== today() ? " for " + esc(whenWord(L.when).replace(/^Yesterday$/, "yesterday")) : "") + "</button>" +
+      '<button class="btn ghost" data-a="logCancel">Cancel</button></div>';
+    openSheet(html, { locked: true });
+  }
+  /** What is typed in the log sheet, kept before it is redrawn. */
+  function readLog() {
+    const L = ui.log;
+    if (!L) return;
+    document.querySelectorAll("#sheet [data-log]").forEach(function (el) {
+      const p = el.getAttribute("data-log").split("-"), v = el.value.trim();
+      L.vals[+p[0]][+p[1]] = /^\d{1,4}$/.test(v) ? +v : null;
+    });
+    document.querySelectorAll("#sheet [data-logw]").forEach(function (el) {
+      const i = +el.getAttribute("data-logw"), v = el.value.trim(), it = L.w.items[i];
+      L.ws[i] = /^\d{1,3}$/.test(v) && +v > 0 ? E.gymWeight(st, it.load, +v) : it.weight;
+    });
+    const note = $("#logNote");
+    if (note) L.note = note.value;
+  }
+  function saveLog() {
+    readLog();
+    const L = ui.log, t = today();
+    if (!E.canStart(st, L.idx, t) || st.active) { ui.log = null; closeSheet(); render(); toast("That workout can't be logged now."); return; }
+    // sets far above their goal look like a slip (100 for 10): said once, then saved as they are
+    const odd = [];
+    L.w.items.forEach(function (it, i) {
+      const high = L.skip[i] ? [] : L.vals[i].filter(function (v) { return v != null && v > Math.max(it.goal * 3, it.goal + 30); });
+      if (high.length) odd.push(it.name + " " + high.join(", "));
+    });
+    if (odd.length && L.odd !== odd.join("; ")) { L.odd = odd.join("; "); keepScroll(logSheet); return; }
+    const items = L.w.items.map(function (it, i) {
+      const logs = L.skip[i] ? [] : L.vals[i].map(function (v) {
+        if (v == null) return null;
+        const l = { actual: v, status: v > it.goal ? "beat" : v >= it.goal ? "met" : "short", ms: 0 };
+        if (it.weight != null) l.w = L.ws[i] != null ? L.ws[i] : it.weight;
+        return l;
+      });
+      return Object.assign({}, it, { logs: logs, skipped: !!L.skip[i] });
+    });
+    if (!items.some(function (it) { return it.logs.some(Boolean); })) { toast("Nothing to save yet: fill in at least one set."); return; }
+    const report = E.finishWorkout(st, { kind: "workout", idx: L.idx, title: L.w.title, minutes: L.w.minutes, feel: L.feel, items: items, mode: L.w.mode || null },
+      { effort: L.effort, note: (L.note || "").trim() || null }, L.when);
+    const h = st.history[st.history.length - 1];
+    if (h && h.idx === L.idx) h.logged = true;
+    const when = L.when;
+    ui.log = null;
+    save(); closeSheet(); render();
+    resultsSheet(report, report.newlyEarned, when);
+  }
+
   // ------------------------------------------------------------ run screenshot
+  /** The days a saved run can move to: as for a new one, and between the runs before and after it (an older run keeps
+      its day). */
+  function fixDays(i) {
+    const r = st.runs[i], prev = st.runs[i - 1], next = st.runs[i + 1], t = today();
+    if (!r || !E.runCounts(st, r)) return r ? [r.date] : [t];   // a run of a plan restarted since keeps its day
+    let lo = E.addDays(t, -6), hi = t;
+    [E.planDay(r.idx).date, prev ? prev.date : null, st.from != null ? E.planDay(st.from).date : null].forEach(function (d) { if (d && d > lo) lo = d; });
+    if (next && next.date < hi) hi = next.date;
+    if (!r || r.date < lo || r.date > hi) return r ? [r.date] : [t];
+    const out = [];
+    for (let d = hi; d >= lo; d = E.addDays(d, -1)) out.push(d);
+    return out;
+  }
+  /** Numbers that look like a slip (a misread screenshot, a missed decimal point): a word to check them, not a block. */
+  function runOdd(log) {
+    if (!log) return "";
+    if (log.distanceMi != null && log.distanceMi > 30) return "Over 30 miles: check the distance.";
+    if (log.durationSec != null && log.durationSec > 8 * 3600) return "Over 8 hours: check the time.";
+    if (log.paceSec && log.paceSec < 240) return "Faster than 4 minutes a mile: check the distance and the time.";
+    if (log.paceSec && log.paceSec > 1800) return "Slower than 30 minutes a mile: check the distance.";
+    return "";
+  }
   function runSheet() {
     const r = ui.run, day = E.planDay(r.idx);
-    let html = "<h2>" + esc(day.run.title) + "</h2>";
+    let html = r.fix ? "<h2>Change this run</h2><p>" + esc(day.run.title) + ".</p>" : "<h2>" + esc(day.run.title) + "</h2>";
     if (r.preview) html += '<img class="shot" src="' + r.preview + '" alt="Your screenshot">';
     if (r.status === "reading") {
       html += '<p id="runProgress">Reading your screenshot on this phone&hellip;</p><p class="small">The first read can take a moment.</p>';
@@ -2412,9 +2984,11 @@
       else if (r.status === "read") html += "<p>Check these against your screenshot.</p>";
       html += '<div class="row"><label class="field"><span>Distance (mi)</span><input id="runDist" inputmode="decimal" type="text" autocomplete="off" value="' + esc(r.distance) + '"></label>' +
         '<label class="field"><span>Time (h:mm:ss)</span><input id="runTime" inputmode="text" type="text" autocomplete="off" value="' + esc(r.time) + '"></label></div>' +
-        '<div class="verdict" id="runVerdict"></div><p class="sub" style="margin-bottom:6px">How hard was it? (optional)</p><div class="effort">';
+        '<div class="verdict" id="runVerdict"></div>' + whenRow("runWhen", r.when || today(), r.fix ? fixDays(r.at) : whenDays(r.idx, "run")) +
+        '<p class="sub" style="margin:10px 0 6px">How hard was it? (optional)</p><div class="effort">';
       for (let n = 1; n <= 10; n++) html += '<button class="' + (r.effort === n ? "on" : "") + '" data-a="runEffort" data-v="' + n + '">' + n + "</button>";
-      html += "</div>" + noteField("runNote", r.note) + '<div class="stack"><button class="btn primary" id="runSave" data-a="runSave">Save run</button><button class="btn ghost" data-a="runCancel">Cancel</button></div>';
+      html += "</div>" + noteField("runNote", r.note) + '<div class="stack"><button class="btn primary" id="runSave" data-a="runSave">' + (r.fix ? "Save changes" : "Save run") + "</button>" +
+        (r.fix ? '<button class="btn warn" data-a="runDelAsk">Delete this run</button>' : "") + '<button class="btn ghost" data-a="runCancel">Cancel</button></div>';
     }
     openSheet(html, { locked: true });
     updateRunVerdict();
@@ -2435,11 +3009,12 @@
     const ok = day.run.test ? !!log.durationSec : !!(log.distanceMi || log.durationSec);
     $("#runSave").disabled = !ok;
     if (!ok) { box.className = "verdict"; box.innerHTML = "<b>Waiting for numbers</b>" + (day.run.test ? "Enter your mile time." : "Enter distance or time."); return; }
-    const ev = E.evaluateRun(st, day, log);
+    const ev = E.evaluateRun(st, day, log), line = ui.run.fix ? "" : ev.line, odd = runOdd(log);
     const pace = log.paceSec ? "Pace " + E.fmtClock(log.paceSec) + "/mi. " : "";
-    if (ev.verdict === "met") { box.className = "verdict met"; box.innerHTML = "<b>Target met</b>" + esc(ev.target) + " target. " + pace + esc(ev.line); }
-    else if (ev.verdict === "short") { box.className = "verdict short"; box.innerHTML = "<b>Short of target</b>" + Math.round(ev.pct * 100) + "% of " + esc(ev.target) + ". The day still counts, and this is logged. " + pace + esc(ev.line); }
-    else { box.className = "verdict"; box.innerHTML = "<b>Recorded</b>" + pace + esc(ev.line); }
+    if (ev.verdict === "met") { box.className = "verdict met"; box.innerHTML = "<b>Target met</b>" + esc(ev.target) + " target. " + pace + esc(line); }
+    else if (ev.verdict === "short") { box.className = "verdict short"; box.innerHTML = "<b>Short of target</b>" + Math.round(ev.pct * 100) + "% of " + esc(ev.target) + ". The day still counts, and this is logged. " + pace + esc(line); }
+    else { box.className = "verdict"; box.innerHTML = "<b>Recorded</b>" + pace + esc(line); }
+    if (odd) box.innerHTML += '<span class="odd">' + esc(odd) + "</span>";
   }
   async function onShot(file) {
     const idx = ui.shotIdx;
@@ -2465,6 +3040,11 @@
     const r = ui.run, log = runLogFromFields();
     if (r.effort) log.effort = r.effort;
     if (r.note && r.note.trim()) log.note = r.note.trim().slice(0, 500);
+    if (r.fix) {
+      E.editRun(st, r.at, log, r.when || today());
+      save(); ui.run = null; closeSheet(); render(); toast("Run changed.");
+      return;
+    }
     if (r.file) {
       try {
         const small = await RunRead.shrink(r.file);
@@ -2474,19 +3054,30 @@
       } catch (e) { console.warn("Screenshot not kept", e); }
     }
     const before = E.personalRecords(st).run;
-    const out = E.completeRun(st, r.idx, log, today());
+    const when = r.when || today();
+    if (st.heat && st.heat.date === when && st.heat.pct) log.heat = st.heat.pct;   // its paces read as a cool day's in predictions
+    const out = E.completeRun(st, r.idx, log, when);
     const news = newRunRecords(before, E.personalRecords(st).run);
     save();
     if (r.preview) URL.revokeObjectURL(r.preview);
     ui.run = null;
     closeSheet();
     render();
-    toast((out.evaluation.verdict === "met" ? "Run saved: target met." : out.evaluation.verdict === "short" ? "Run saved. Shortfall logged." : "Run saved.") +
+    const saved = "Run saved" + (when !== today() ? " for " + dateLong(when) : "");
+    toast((out.evaluation.verdict === "met" ? saved + ": target met." : out.evaluation.verdict === "short" ? saved + ". Shortfall logged." : saved + ".") +
       (news.length ? (news.length === 1 ? " New record: " : " New records: ") + news.slice(0, -1).join(", ") + (news.length > 1 ? " and " : "") + news[news.length - 1] + "." : ""));
     if (news.length) Cues.done();
   }
 
   // ------------------------------------------------------------ taps
+  /** What an exercise could be swapped for mid-workout: on a set of it with nothing logged yet, another exercise that does
+      the same job and is open at the person's tier, not already in the workout. None in a practice or a short session. */
+  function swapChoices(s, stp) {
+    if (!s || s.kind !== "workout" || s.practice || s.idx == null || !stp || stp.t !== "set") return [];
+    const it = s.items[stp.item];
+    if (!it || it.fixed || it.slot == null || it.logs.filter(Boolean).length) return [];
+    return E.swapOptions(st, s.idx, it.slot, s.mode).filter(function (k) { return !s.items.some(function (x) { return x.key === k; }); });
+  }
   /** A set done to the app's count is marked, so it doesn't change the pace the app has learned for the person. */
   function markPaced(s) {
     if (!st.settings.pacer) return;
@@ -2504,9 +3095,11 @@
       const idx = +d.idx, day = E.planDay(idx);
       if (st.active) { toast("Finish or discard your paused workout first."); return; }
       const feel = feelOf(idx), auto = feel === "tired" && !(ui.feel && ui.feel.idx === idx);   // the easier day of a week back
-      startSession(E.buildWorkout(st, idx, minutesFor(day), { warmup: !ranToday(idx), easy: feel !== "ready" }), feel !== "ready" ? { feel: auto ? "back" : feel } : {});
+      startSession(E.buildWorkout(st, idx, minutesFor(day), { warmup: !ranToday(idx), easy: feel !== "ready", mode: modeOpt() }), feel !== "ready" ? { feel: auto ? "back" : feel } : {});
     },
     feel: function (d) { ui.feel = { idx: +d.idx, v: d.v }; render(); },
+    mode: function (d) { st.settings.mode = d.v === "gym" ? "gym" : "cal"; save(); render(); },
+    gymTipDone: function () { st.gymTip = true; save(); render(); },
     practice: function () {
       if (st.active) { toast("Finish or discard your paused workout first."); return; }
       startSession(E.buildWorkout(st, 0, 20, { practice: true }), { practice: true });
@@ -2520,7 +3113,7 @@
       showSession();
       pauseSheet();
     },
-    howto: function (d) { howTo(d.key); },
+    howto: function (d) { ui.goalEdit = null; ui.gymEdit = null; howTo(d.key); },
     records: function () { recordsSheet(); },
     racePlan: function () { racePlanSheet(); },
     jump: function (d) {
@@ -2585,7 +3178,145 @@
     day: function (d) { dayDetail(d.v); },
     shot: function (d) { ui.shotIdx = +d.idx; $("#shotInput").value = ""; $("#shotInput").click(); },
     typeRun: function (d) { ui.run = { idx: +d.idx, file: null, preview: null, distance: "", time: "", status: "typed", effort: null }; runSheet(); },
-    runEffort: function (d) { runLogFromFields(); ui.run.effort = +d.v; runSheet(); },
+    runEffort: function (d) { runLogFromFields(); ui.run.effort = +d.v; keepScroll(runSheet); },
+    runWhen: function (d) { runLogFromFields(); ui.run.when = d.v; keepScroll(runSheet); },
+    logAsk: function (d) {
+      const idx = +d.idx, day = E.planDay(idx);
+      if (st.active) { toast("Finish or discard your paused workout first."); return; }
+      const feel = feelOf(idx), auto = feel === "tired" && !(ui.feel && ui.feel.idx === idx);   // as Start would build it
+      const w = E.buildWorkout(st, idx, minutesFor(day), { warmup: false, easy: feel !== "ready", mode: modeOpt() });
+      const days = whenDays(idx, "strength");
+      ui.log = { idx: idx, w: w, feel: feel !== "ready" ? (auto ? "back" : feel) : null, when: days[0], skip: {}, effort: null, note: "",
+        vals: w.items.map(function (it) { const v = []; for (let n = 0; n < it.sets; n++) v.push(it.goal); return v; }),
+        ws: w.items.map(function (it) { return it.weight != null ? it.weight : null; }) };
+      logSheet();
+    },
+    logWhen: function (d) { readLog(); ui.log.when = d.v; keepScroll(logSheet); },
+    logSkip: function (d) { readLog(); ui.log.skip[+d.v] = !ui.log.skip[+d.v]; keepScroll(logSheet); },
+    logEffort: function (d) { readLog(); ui.log.effort = ui.log.effort === +d.v ? null : +d.v; keepScroll(logSheet); },
+    logSave: saveLog,
+    planToday: function () { planApply({ start: today(), week: 1, race: null, tiers: null }); },
+    planAsk: function (d) {
+      ui.plan = { start: today(), week: 1, race: null, tiers: Object.assign({}, st.tiers), restart: d.v === "restart" || Object.keys(st.done).length > 0 };
+      planSheet();
+    },
+    planWeek: function (d) { ui.plan.week = Math.max(1, Math.min(48, ui.plan.week + (+d.v))); keepScroll(planSheet); },
+    planRaceAuto: function () { ui.plan.race = null; keepScroll(planSheet); },
+    planTier: function (d) { ui.plan.tiers[d.g] = +d.v; keepScroll(planSheet); },
+    planGo: function () {
+      const p = ui.plan, f = planFit(p);
+      if (f.bad) { toast(f.bad); return; }
+      if (!Object.keys(st.done).length) { planApply(p); return; }
+      // a plan under way: say what restarting keeps and what it sets aside
+      const done = Object.keys(st.done).filter(function (k) { return E.isTraining(+k) && E.isComplete(st, +k); }).length;
+      openSheet("<h2>Restart your plan?</h2><p>Day 1 becomes " + esc(dateLong(p.start)) + ", week " + (Math.floor(f.from / 7) + 1) + ", and the marathon " + esc(dateFull(f.race)) + ". " +
+        "The " + plural(done, "day") + " done in this plan are set aside; your records stay (workouts, runs, personal records, photos and notes, on Progress).</p>" +
+        '<div class="stack"><button class="btn primary" data-a="planGoSure">Restart my plan</button><button class="btn ghost" data-a="planBack">Back</button></div>', { locked: true });
+    },
+    planGoSure: function () { planApply(ui.plan); },
+    planBack: function () { planSheet(); },
+    shiftAsk: function () {
+      const s = E.status(st, today());
+      if (!s.heldFrom) return;
+      const n = E.daysBetween(s.heldFrom, today()), anchor = E.addDays(WB.start, n);
+      openSheet("<h2>Move your plan to today?</h2><p>The workout waiting since " + esc(dateLong(s.heldFrom)) + " becomes today's, and every day after it moves " + plural(n, "day") +
+        " later. The marathon moves to " + esc(dateFull(E.addDays(WB.race, n))) + ". Your weeks then begin on " + wdOf(anchor, 0) + "s: long runs on " + wdOf(anchor, 5) + "s, rest on " + wdOf(anchor, 6) + "s.</p>" +
+        '<p class="small">Or keep the dates and catch up: two in a day or a ' + wd(6) + " wins days back.</p>" +
+        '<div class="stack"><button class="btn primary" data-a="shiftDo">Move my plan</button><button class="btn ghost" data-a="closeSheet">Keep the dates</button></div>');
+    },
+    shiftDo: function () {
+      const s = E.status(st, today());
+      if (!s.heldFrom) { closeSheet(); return; }
+      const race = E.shiftPlan(st, E.daysBetween(s.heldFrom, today()));
+      save(); closeSheet(); render(); window.scrollTo(0, 0);
+      toast("Your plan goes on from today. Marathon: " + dateFull(race) + ".");
+    },
+    heatAsk: function () { heatSheet(); },
+    heatSave: function () {
+      const a = heatRead();
+      if (!a) return;
+      st.heat = { date: today(), t: a.t, dp: a.dp, sum: a.sum, pct: a.pct, dewGuessed: a.dewGuessed };
+      save(); closeSheet(); render();
+      toast(a.pct ? "Today's paces are about " + a.pct + "% slower." : "No change needed today.");
+    },
+    heatClear: function () { st.heat = null; save(); closeSheet(); render(); },
+    goalStep: function (d) {
+      const key = d.key, lv = E.LEVELS[key];
+      if (!lv || st.active) return;
+      const cur = ui.goalEdit && ui.goalEdit.key === key ? ui.goalEdit.v : E.goalOf(st, key);
+      const v = Math.max(lv.lo, Math.min(lv.hi, cur + (+d.v) * E.stepOf(lv.unit)));
+      ui.goalEdit = { key: key, v: v };
+      const el = $("#goalVal"), btn = $("#goalSet");
+      if (el) el.textContent = E.fmtDose(v, lv.unit);
+      if (btn) { btn.hidden = v === E.goalOf(st, key); btn.textContent = "Set the goal to " + E.fmtDose(v, lv.unit); }
+    },
+    gymStep: function (d) {
+      const key = d.key, x = E.GYM.ex[key];
+      if (!x || st.active) return;
+      const now = E.gymOf(st, key), ed = ui.gymEdit && ui.gymEdit.key === key ? ui.gymEdit : { key: key, reps: now.reps, w: now.w };
+      if (d.f === "w" && ed.w != null) ed.w = E.gymWeight(st, x.load, ed.w + (+d.v) * E.weightStep(st, x.load));
+      if (d.f === "reps") ed.reps = Math.max(x.lo, Math.min(x.hi, ed.reps + (+d.v) * E.stepOf(x.unit)));
+      ui.gymEdit = ed;
+      const w = $("#gymW"), r = $("#gymR"), btn = $("#gymSet");
+      if (w && ed.w != null) w.textContent = E.fmtWeight(ed.w, x.load);
+      if (r) r.textContent = E.fmtDose(ed.reps, x.unit);
+      if (btn) btn.hidden = ed.reps === now.reps && ed.w === now.w;
+    },
+    gymSet: function (d) {
+      const key = d.key;
+      if (!ui.gymEdit || ui.gymEdit.key !== key || st.active) return;
+      E.setGym(st, key, { reps: ui.gymEdit.reps, w: ui.gymEdit.w }, today());
+      ui.gymEdit = null; save(); render();
+      keepScroll(function () { howTo(key); });
+      toast(WB.exercises[key].name + ": " + goalWords(key) + ".");
+    },
+    dbMax: function (d) { st.settings.dbMax = Math.max(10, Math.min(150, E.gymSet(st).dbMax + (+d.v) * 5)); save(); render(); },
+    cableStep: function (d) { st.settings.cableStep = +d.v === 5 ? 5 : 10; save(); render(); },
+    goalSet: function (d) {
+      const key = d.key;
+      if (!ui.goalEdit || ui.goalEdit.key !== key || st.active) return;
+      const v = E.setGoal(st, key, ui.goalEdit.v, today());
+      ui.goalEdit = null; save(); render();   // Today's list behind the sheet shows the new goal
+      keepScroll(function () { howTo(key); });
+      toast(WB.exercises[key].name + ": goal " + E.fmtDose(v, E.LEVELS[key].unit) + ".");
+    },
+    runFix: function (d) {
+      const at = +d.v, r = st.runs[at];
+      if (!r || r.idx == null) return;
+      ui.run = { idx: r.idx, at: at, fix: true, file: null, preview: null, distance: r.distanceMi != null ? String(r.distanceMi) : "", time: r.durationSec ? E.fmtClock(r.durationSec) : "",
+        status: "typed", effort: r.effort || null, note: r.note || "", when: r.date };
+      runSheet();
+    },
+    runDelAsk: function () {
+      runLogFromFields();
+      const r = st.runs[ui.run.at];
+      if (!r) return;
+      openSheet("<h2>Delete this run?</h2><p>" + esc(r.title || "Run") + ", " + dateLong(r.date) + (r.distanceMi ? ", " + r.distanceMi + " mi" : "") + ". " +
+        (r.shotId ? "Its screenshot goes too. " : "") + (E.runCounts(st, r) ? "The day's run then waits to be done again, as if it had not been logged." : "It is from a plan you have restarted since, so nothing else changes.") + "</p>" +
+        '<div class="stack"><button class="btn warn" data-a="runDelDo">Delete the run</button><button class="btn ghost" data-a="runDelNo">Keep it</button></div>', { locked: true });
+    },
+    runDelNo: function () { runSheet(); },
+    runDelDo: function () {
+      const r = E.deleteRun(st, ui.run.at);
+      if (r && r.shotId) Store.delShot(r.shotId).catch(function () { /* gone already */ });
+      ui.run = null; save(); closeSheet(); render(); toast(r ? "Run deleted." : "That run was not found.");
+    },
+    undoAsk: function () {
+      const h = st.history[st.history.length - 1];
+      if (!h || !h.undo) return;
+      const raised = h.items.filter(function (it) { return it.result === "met" && it.next > it.goal; }).map(function (it) { return esc(it.name); });
+      const test = st.tests.some(function (x) { return x.date === h.date; });
+      openSheet("<h2>Undo this workout?</h2><p>" + esc(h.idx != null ? E.planDay(h.idx).title : "The workout") + " on " + dateLong(h.date) + " comes off your records" +
+        (raised.length ? ", and the goals it raised go back (" + raised.join(", ") + ")" : "") + ". The workout then waits to be done again." +
+        (test ? " The checkpoint test taken that day stays." : "") + "</p>" +
+        '<div class="stack"><button class="btn warn" data-a="undoDo">Undo the workout</button><button class="btn ghost" data-a="closeSheet">Keep it</button></div>');
+    },
+    undoDo: function () {
+      const h = E.undoLastWorkout(st);
+      save(); closeSheet(); render();
+      toast(h ? "Workout undone. It waits on Today." : "That workout can't be undone.");
+    },
+    logCancel: function () { ui.log = null; closeSheet(); },
     runSave: saveRun,
     runCancel: function () { if (ui.run && ui.run.preview) URL.revokeObjectURL(ui.run.preview); ui.run = null; closeSheet(); },
     wallAdd: function () {
@@ -2626,9 +3357,10 @@
     previewSeed: function () { const fresh = PREVIEW.seed(E, RUNNER, today()); fresh.sample = true; fresh.awards = undefined; adopt(fresh); },
     previewClear: function () { adopt(E.newState()); },
     introDone: function () { st.intro = INTRO; save(); render(); },
+    introMore: function () { ui.introMore = true; render(); },
     homeHintDone: function () { st.homeHint = true; save(); render(); },
     swap: function (d) { swapSheet(+d.idx, +d.slot); },
-    swapPick: function (d) { E.setSwap(st, +d.idx, +d.slot, d.key); save(); closeSheet(); render(); },
+    swapPick: function (d) { E.setSwap(st, +d.idx, +d.slot, d.key, modeOpt()); save(); closeSheet(); render(); },
     setRest: function (d) { st.settings.rest = d.v; save(); render(); },
     goal: function () { goalSheet(); },
     goalSave: function () {
@@ -2640,7 +3372,10 @@
     runsAll: function () { runsAllSheet(); },
     laterShow: function (d) { ui.later = ui.later || {}; ui.later[d.v] = true; render(); },
     startFrom: function (d) {
-      if (E.startFrom(st, E.daysBetween(WB.start, d.v), today())) { save(); render(); window.scrollTo(0, 0); toast("Your plan starts from " + dateLong(d.v) + " now."); }
+      if (E.startFrom(st, E.daysBetween(WB.start, d.v), today())) {
+        save(); render(); window.scrollTo(0, 0);
+        toast(d.v > today() ? "Your plan starts on " + dateLong(d.v) + ". Get ready." : "Your plan starts from " + dateLong(d.v) + " now.");
+      }
     },
     startFromNo: function (d) { st.fromAsked = d.v; save(); render(); },
     retry3d: function () { if (B3) { B3.retry().then(function () { render(); }); render(); } },
@@ -2722,7 +3457,7 @@
     csv: async function () {
       if (!st.history.length && !st.runs.length && !st.tests.length && !st.wall.length) { toast("Nothing to put in a table yet."); return; }
       // made at once, so the share menu opens from the tap itself (iPhone asks for that)
-      const file = new File(["\ufeff" + trainingCsv()], "Calisthenics training " + today() + ".csv", { type: "text/csv" });
+      const file = new File(["\ufeff" + trainingCsv()], "Strong to 26.2 training " + today() + ".csv", { type: "text/csv" });
       const result = await Store.shareBackup(file);
       if (result !== "cancelled") toast("Table made.");
     },
@@ -2733,6 +3468,7 @@
       if (!(t && t.idx === idx && !t.ended)) st.runTimer = { idx: idx, date: today(), startedAt: Date.now(), i: 0, stepStart: 0, pausedAt: null, pausedMs: 0, took: {}, spoken: -1 };
       save(); showTimer(); tickTimer(!!(t && t.idx === idx));
     },
+    timerLock: function () { showLock(); },
     timerPause: function () { E.timerPause(st.runTimer, Date.now()); Cues.say("Paused."); save(); renderTimer(); },
     timerResume: function () { Cues.unlock(); E.timerResume(st.runTimer, Date.now()); save(); renderTimer(); tickTimer(true); },
     timerNext: function () { Cues.unlock(); const t = st.runTimer; E.timerNext(t, timerSteps(t).steps, Date.now()); save(); tickTimer(); renderTimer(); },
@@ -2774,13 +3510,14 @@
       now.setHours(n.getHours(), n.getMinutes(), n.getSeconds(), 0);
       const made = E.reminderIcs(Object.assign({ now: now, minutes: st.minutes.strength }, pick));
       // made at once, so the share menu opens from the tap itself (iPhone asks for that)
-      const file = new File([made.text], "Calisthenics reminders.ics", { type: "text/calendar" });
+      const file = new File([made.text], "Strong to 26.2 reminders.ics", { type: "text/calendar" });
       const result = await Store.shareBackup(file);
       if (result !== "cancelled") { st.settings.remindMade = today(); save(); closeSheet(); render(); toast("Calendar file made."); }
     },
     restoreDo: async function () {
       const p = ui.restore;
       st = Object.assign(E.newState(), p.state, { settings: Object.assign(E.newState().settings, p.state.settings) });
+      E.setAnchor(st.anchor);
       await Store.applyBackupShots(p);
       Cues.setSettings(st.settings);
       save(); ui.restore = null; closeSheet(); render(); toast("Records restored.");
@@ -2789,7 +3526,7 @@
       openSheet('<h2>Erase everything?</h2><p>All workouts, goals, tiers and runs, run screenshots, posture photos and measurements on this phone will be gone. This cannot be undone, unless you have a backup.</p><div class="stack"><button class="btn warn" data-a="resetDo">Erase everything</button><button class="btn ghost" data-a="closeSheet">Cancel</button></div>');
     },
     resetDo: async function () {
-      st = E.newState(); Cues.setSettings(st.settings); save(); closeSheet(); render();
+      st = E.newState(); E.setAnchor(null); Cues.setSettings(st.settings); save(); closeSheet(); render();
       Object.keys(photoSrc).forEach(function (k) { delete photoSrc[k]; });
       try { await Store.clearShots(); } catch (e) { console.warn("Screenshots and photos not cleared", e); }
       toast("Erased.");
@@ -2834,8 +3571,34 @@
     repSave: function () { RUNNER.completeRepSet(st.active, ui.stepper, Date.now()); markPaced(st.active); closeSheet(); afterChange(); },
     holdStop: function () { RUNNER.stopHold(st.active, Date.now()); afterChange(); },
     skipEx: function () {
-      openSheet("<h2>Skip this exercise?</h2><p>It will be logged as skipped and its goal stays the same. Sharp, stabbing or joint pain means stop.</p>" +
-        '<div class="stack"><button class="btn warn" data-a="skipExDo">Skip it</button><button class="btn ghost" data-a="closeSheet">Keep going</button></div>');
+      const s = st.active, opts = swapChoices(s, RUNNER.step(s));
+      const it = s.items[RUNNER.step(s).item];
+      let html = "<h2>" + (opts.length ? "Skip or swap " + esc(it.name) + "?" : "Skip this exercise?") + "</h2>" +
+        "<p>Skipped, it is logged as skipped and its goal stays the same. Sharp, stabbing or joint pain means stop.</p>";
+      if (opts.length) html += '<div class="eyebrow" style="margin-top:12px">Swap it for one that does the same job</div><div class="exlist">' + opts.map(function (k) {
+        return '<button class="exrow" data-a="swapNow" data-key="' + k + '">' + thumb(k) + '<span class="nm">' + esc(WB.exercises[k].name) +
+          "<small>Goal " + esc(goalWords(k)) + '</small></span><span class="chev">&rsaquo;</span></button>';
+      }).join("") + "</div>";
+      openSheet(html + '<div class="stack" style="margin-top:10px"><button class="btn warn" data-a="skipExDo">Skip it</button><button class="btn ghost" data-a="closeSheet">Keep going</button></div>');
+    },
+    swapNow: function (d) {
+      const s = st.active, stp = s && RUNNER.step(s);
+      if (!stp || swapChoices(s, stp).indexOf(d.key) < 0) { closeSheet(); return; }
+      const i = stp.item, old = s.items[i], it = E.swapInItem(st, s.idx, old.slot, d.key, old);
+      if (!it || !RUNNER.swapItem(s, i, it, Math.round(E.setSeconds(st, it)), Date.now())) { closeSheet(); toast("That one can't be swapped now."); return; }
+      E.setSwap(st, s.idx, old.slot, d.key, s.mode);   // kept for the day, as a swap made before starting is
+      closeSheet(); lastStepSeen = -1; afterChange();
+      toast("Swapped for " + it.name + ".");
+    },
+    wtStep: function (d) {
+      const s = st.active, stp = s && RUNNER.step(s);
+      if (!stp || stp.t !== "set") return;
+      const it = s.items[stp.item];
+      if (!it || it.weight == null) return;
+      const now = it.cur != null ? it.cur : it.weight, v = E.gymWeight(st, it.load, now + (+d.v) * E.weightStep(st, it.load));
+      if (v == null || v === now) { toast(+d.v > 0 ? (it.load === "cable" ? "That is as heavy as the app goes." : "That is your heaviest dumbbell (Settings, Your gym).") : "That is the lightest."); return; }
+      RUNNER.setWeight(s, stp.item, v);
+      save(); renderSession();
     },
     skipExDo: function () { RUNNER.skipExercise(st.active, Date.now()); closeSheet(); afterChange(); },
     restAdd: function () { RUNNER.addRest(st.active, 15); save(); updateClocks(); },
@@ -2904,16 +3667,21 @@
 
   /** Every time an exercise was done: its best set each session as a line, and the last sessions as a list. */
   function historyBlock(key, unit) {
-    const rows = [];
+    // (a gym exercise with a weight: its chart is the heaviest weight each time)
+    const rows = [], loaded = isGym(key) && E.GYM.ex[key].load !== "bw";
     st.history.forEach(function (h) {
-      h.items.forEach(function (x) { if (x.key === key && x.sets.length) rows.push({ date: h.date, sets: x.sets, goal: x.goal, best: Math.max.apply(null, x.sets), result: x.result }); });
+      h.items.forEach(function (x) {
+        if (x.key !== key || !x.sets.length) return;
+        const b = E.bestSet(x);
+        rows.push({ date: h.date, sets: x.sets, goal: x.goal, best: loaded && b && b.w != null ? b.w : Math.max.apply(null, x.sets), result: E.partDone(x) ? "part" : x.result, w: x.weight != null ? x.weight : null, load: x.load });
+      });
     });
     if (!rows.length) return "";
     let html = '<div class="card inset"><div class="eyebrow">Your history</div>';
     if (rows.length >= 3) {
       const pts = rows.slice(-12), lo = Math.min.apply(null, pts.map(function (r) { return r.best; })), hi = Math.max.apply(null, pts.map(function (r) { return r.best; }));
       const W = 320, H = 96, L = 12, R = 34, T = 14, B = 20, span = Math.max(1, hi - lo);
-      const x = function (i) { return L + (W - L - R) * (pts.length === 1 ? 0.5 : i / (pts.length - 1)); }, y = function (v) { return T + (H - T - B) * (1 - (v - lo) / span); };
+      const x = function (i) { return L + (W - L - R) * (pts.length === 1 ? 0.5 : i / (pts.length - 1)); }, y = function (v) { return hi === lo ? T + (H - T - B) / 2 : T + (H - T - B) * (1 - (v - lo) / span); };
       const last = pts[pts.length - 1], tip = "Best set each time, " + dateLong(pts[0].date) + " to " + dateLong(last.date) + ": from " + pts[0].best + " to " + last.best;
       html += '<div class="chart"><svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(tip) + '">' +
         '<path d="M' + L + " " + y(lo) + "H" + (W - R) + '" stroke="rgba(255,255,255,.09)" stroke-width="1"/>' +
@@ -2921,12 +3689,68 @@
         '<circle cx="' + x(pts.length - 1) + '" cy="' + y(last.best) + '" r="5" fill="#c9f24d" stroke="#171d1a" stroke-width="2"/>' +
         '<text x="' + (x(pts.length - 1) + 9) + '" y="' + (y(last.best) + 4) + '" class="val">' + last.best + "</text>" +
         '<text x="' + L + '" y="' + (H - 5) + '" class="tick">' + esc(dateLong(pts[0].date)) + '</text><text x="' + (W - R) + '" y="' + (H - 5) + '" text-anchor="end" class="tick">' + esc(dateLong(last.date)) + "</text>" +
-        "</svg></div>" + '<p class="small" style="margin:2px 0 6px">Best set each time (' + esc(doseWords(2, unit)) + ").</p>";
+        "</svg></div>" + '<p class="small" style="margin:2px 0 6px">' + (loaded ? "Heaviest weight each time (lb)." : "Best set each time (" + esc(doseWords(2, unit)) + ").") + "</p>";
     }
     html += rows.slice(-5).reverse().map(function (r) {
-      return '<div class="listrow"><span>' + dateLong(r.date) + '</span><span><span class="' + (r.result === "met" ? "ok" : r.result === "short" ? "bad" : "") + '">' + esc(r.sets.join(" · ")) + "</span> of " + r.goal + "</span></div>";
+      return '<div class="listrow"><span>' + dateLong(r.date) + '</span><span><span class="' + (r.result === "met" ? "ok" : r.result === "short" ? "bad" : r.result === "part" ? "part" : "") + '">' + esc(r.sets.join(" · ")) + "</span> of " + r.goal +
+        (r.w != null ? " at " + esc(E.fmtWeight(r.w, r.load)) : "") + "</span></div>";
     }).join("");
     return html + "</div>";
+  }
+
+  /** The person's own for an exercise: its goal, changed by hand within its range (not during a workout, whose goals are
+      set as it starts), and a note shown on its set screen. */
+  function yoursBlock(key) {
+    if (isGym(key)) return gymYours(key);
+    const lv = E.LEVELS[key];
+    if (!lv) return "";
+    let html = '<div class="card inset yours"><div class="eyebrow">Yours</div>';
+    if (E.isUnlocked(st, key)) {
+      const now = E.goalOf(st, key), v = ui.goalEdit && ui.goalEdit.key === key ? ui.goalEdit.v : now;
+      if (st.active) html += '<p class="small">Your goal is ' + esc(E.fmtDose(now, lv.unit)) + ". It can be changed after this workout.</p>";
+      else html += '<div class="goalrow"><span>Goal</span><button data-a="goalStep" data-key="' + key + '" data-v="-1" aria-label="Lower the goal">&minus;</button>' +
+        '<b id="goalVal">' + esc(E.fmtDose(v, lv.unit)) + '</b><button data-a="goalStep" data-key="' + key + '" data-v="1" aria-label="Raise the goal">+</button></div>' +
+        '<button class="btn primary" id="goalSet" data-a="goalSet" data-key="' + key + '"' + (v === now ? " hidden" : "") + ">Set the goal</button>" +
+        '<p class="small" style="margin-top:6px">From ' + esc(E.fmtDose(lv.lo, lv.unit)) + " to " + esc(E.fmtDose(lv.hi, lv.unit)) +
+        ". It rises by itself when you meet it on every set. Change it only when it is clearly too easy or too hard, or to ease off after a niggle.</p>";
+    }
+    html += '<label class="field note"><span>Your note, shown when you do it</span><textarea id="exNote" data-key="' + key + '" rows="2" maxlength="200" ' +
+      'placeholder="A cue that helps, which chair, what to watch">' + esc((st.exNotes || {})[key] || "") + "</textarea></label>";
+    return html + "</div>";
+  }
+
+  /** Yours for a gym exercise: its weight and its reps goal, changed by hand (not during a workout), and the note. */
+  function gymYours(key) {
+    const x = E.GYM.ex[key], now = E.gymOf(st, key), ed = ui.gymEdit && ui.gymEdit.key === key ? ui.gymEdit : { reps: now.reps, w: now.w };
+    let html = '<div class="card inset yours"><div class="eyebrow">Yours</div>';
+    if (st.active) html += '<p class="small">Your goal is ' + esc(goalWords(key)) + ". It can be changed after this workout.</p>";
+    else {
+      if (now.w != null) html += '<div class="goalrow"><span>Weight</span><button data-a="gymStep" data-key="' + key + '" data-f="w" data-v="-1" aria-label="Lighter">&minus;</button>' +
+        '<b id="gymW">' + esc(E.fmtWeight(ed.w, x.load)) + '</b><button data-a="gymStep" data-key="' + key + '" data-f="w" data-v="1" aria-label="Heavier">+</button></div>';
+      html += '<div class="goalrow"><span>Goal</span><button data-a="gymStep" data-key="' + key + '" data-f="reps" data-v="-1" aria-label="Lower the goal">&minus;</button>' +
+        '<b id="gymR">' + esc(E.fmtDose(ed.reps, x.unit)) + '</b><button data-a="gymStep" data-key="' + key + '" data-f="reps" data-v="1" aria-label="Raise the goal">+</button></div>' +
+        '<button class="btn primary" id="gymSet" data-a="gymSet" data-key="' + key + '"' + (ed.reps === now.reps && ed.w === now.w ? " hidden" : "") + ">Save</button>" +
+        '<p class="small" style="margin-top:6px">' + (now.w != null ? "From " + esc(E.fmtDose(x.lo, x.unit)) + " to " + esc(E.fmtDose(x.hi, x.unit)) + ". Met at " + esc(E.fmtDose(x.hi, x.unit)) +
+          " on every set, the weight goes up " + E.weightStep(st, x.load) + " lb and the reps start again from " + x.lo + "." : "From " + esc(E.fmtDose(x.lo, x.unit)) + " to " + esc(E.fmtDose(x.hi, x.unit)) +
+          ". It rises by itself when you meet it on every set.") + " Change " + (now.w != null ? "them" : "it") + " when clearly too easy or too hard" + (now.w != null && x.load !== "cable" ? ", or to the dumbbells your gym has" : "") + ".</p>";
+    }
+    html += '<label class="field note"><span>Your note, shown when you do it</span><textarea id="exNote" data-key="' + key + '" rows="2" maxlength="200" ' +
+      'placeholder="Which bench setting, which pulley notch, what to watch">' + esc((st.exNotes || {})[key] || "") + "</textarea></label>";
+    return html + "</div>";
+  }
+  /** Where a gym exercise stands in for the bodyweight plan: the slots it can fill, each by the exercise it replaces. */
+  function gymJob(key) {
+    const rows = [];
+    Object.keys(E.GYM.slots).forEach(function (d) {
+      Object.keys(E.GYM.slots[d]).forEach(function (n) {
+        const sl = E.DAY_SLOTS[d] && E.DAY_SLOTS[d][+n];
+        if (!sl || E.GYM.slots[d][n].indexOf(key) < 0) return;
+        const first = sl.levels[0].key;
+        rows.push('<button class="listrow" data-a="howto" data-key="' + first + '"><span>' + esc(WB.exercises[first].name) + (sl.levels.length > 1 ? "<small> &middot; and its harder versions</small>" : "") +
+          "</span><span>" + esc(wd(+d)) + "</span></button>");
+      });
+    });
+    return rows.length ? '<div class="card inset"><div class="eyebrow">In gym mode it takes the place of</div>' + rows.join("") + "</div>" : "";
   }
 
   /** The exercise's line in the plan: the easier ones it grows from and the harder ones it leads to, in the order the
@@ -2951,11 +3775,16 @@
   function howTo(key) {
     const e = WB.exercises[key];
     if (!e) return;
-    const lv = E.LEVELS[key];
+    const lv = E.LEVELS[key], gx = isGym(key) ? E.GYM.ex[key] : null;
     let html = "<h2>" + esc(e.name) + "</h2>";
     if (lv) html += "<p>" + (E.isUnlocked(st, key) ? "Goal " + esc(E.fmtDose(E.goalOf(st, key), lv.unit)) + ", top " + esc(E.fmtDose(lv.hi, lv.unit)) : "Unlocks at " + esc(E.GROUPS[lv.group]) + " Tier " + (E.GROUP_BANDS[lv.group].indexOf(lv.band) + 1)) + ".</p>";
     ui.slow = false;
-    html += stage(key, lv ? E.secondsPerRep(st, key) : 0, false, false, true);
+    if (gx) {
+      const g = E.gymOf(st, key);
+      html += "<p>Goal " + esc(E.fmtDose(g.reps, gx.unit)) + (g.w != null ? " with " + esc(weightWords(g.w, gx.load)) : "") + ", top " + esc(E.fmtDose(gx.hi, gx.unit)) + (g.w != null ? ", then heavier" : "") + ".</p>" +
+        '<p class="small kitline"><b>You\'ll use</b> ' + esc(gymKitWords([key])) + ".</p>";
+    }
+    if (!gx || hasFig(key)) html += stage(key, lv || gx ? E.secondsPerRep(st, key) : 0, false, false, true);
     if (hasFig(key) && real3d()) html += '<div class="seg view3d" role="group" aria-label="See the figure from"><button data-a="view3d" data-v="90">Front</button><button data-a="view3d" data-v="0">Side</button><button data-a="view3d" data-v="-90">Back</button></div>' +
       '<p class="small" style="margin:6px 2px 0">Or drag the figure sideways to see it from any side.</p>';
     if (hasFig(key) && FIG._ex[key].frames.length > 1) html += '<div class="figstrip"><div class="eyebrow">Key positions</div><div data-strip="' + esc(key) + '">' + stripHtml(key) + "</div></div>";
@@ -2963,8 +3792,9 @@
     html += "<ul>" + e.tips.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul>";
     if (e.easier) html += "<p><b>Easier:</b> " + esc(e.easier) + "</p>";
     if (e.harder) html += "<p><b>Harder:</b> " + esc(e.harder) + "</p>";
-    html += ladderBlock(key);
-    html += historyBlock(key, lv ? lv.unit : "reps");
+    html += ladderBlock(key) + (gx ? gymJob(key) : "");
+    html += historyBlock(key, lv ? lv.unit : gx ? gx.unit : "reps");
+    html += yoursBlock(key);
     html += muscleMap(e.prim, e.sec);
     html += '<p class="small">Main: ' + esc(e.prim.map(function (m) { return WB.muscles[m] || m; }).join(", ")) + (e.sec.length ? ". Also: " + esc(e.sec.map(function (m) { return WB.muscles[m] || m; }).join(", ")) : "") + ".</p>";
     html += '<button class="btn" data-a="closeSheet">Close</button>';
@@ -3019,11 +3849,28 @@
     const box = $("#sheet");
     if (ev.target === box && box.dataset.locked !== "1") closeSheet();
   });
+  document.addEventListener("change", function (ev) {
+    const id = ev.target && ev.target.id;
+    if ((id === "planStart" || id === "planRace") && ui.plan) {
+      const v = ev.target.value;
+      if (id === "planStart") ui.plan.start = v;
+      else ui.plan.race = v && v !== planFit(Object.assign({}, ui.plan, { race: null })).race ? v : null;
+      keepScroll(planSheet);
+    }
+  });
+  let noteTimer = null;
   document.addEventListener("input", function (ev) {
     if (ev.target && (ev.target.id === "runDist" || ev.target.id === "runTime")) updateRunVerdict();
+    if (ev.target && (ev.target.id === "heatT" || ev.target.id === "heatD")) heatVerdict();
     // a note being typed is kept as it is typed, so tapping "How hard was it?" (which redraws) does not lose it
     if (ev.target && ev.target.id === "workNote") ui.note = ev.target.value;
     if (ev.target && ev.target.id === "runNote" && ui.run) ui.run.note = ev.target.value;
+    if (ev.target && ev.target.id === "exNote") {
+      const key = ev.target.dataset.key, v = ev.target.value.trim().slice(0, 200);
+      st.exNotes = st.exNotes || {};
+      if (v) st.exNotes[key] = v; else delete st.exNotes[key];
+      clearTimeout(noteTimer); noteTimer = setTimeout(save, 400);
+    }
     if (ev.target && ev.target.id === "ghostAmt") { const g = $("#ghostImg"); if (g) g.style.opacity = String(ev.target.value / 100); }
   });
   $("#shotInput").addEventListener("change", function (ev) { const f = ev.target.files[0]; if (f) onShot(f); });

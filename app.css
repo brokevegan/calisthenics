@@ -82,6 +82,9 @@ html.bigtext #app, html.bigtext #session, html.bigtext #runtimer, html.bigtext .
 .tips { margin: 8px 0 12px; padding: 0; list-style: none; font-size: 14.5px; color: var(--ink2); }
 .tips li { position: relative; padding: 5px 0 5px 18px; }
 .tips li::before { content: ""; position: absolute; left: 2px; top: 13px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.tips li.more { padding-top: 0; padding-bottom: 0; }
+.tips li.more::before { content: none; }
+.tips li.more .link { min-height: 40px; }
 .tips b { color: var(--ink); font-weight: 650; }
 /* keyboard and switch-control users see where they are */
 button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -166,6 +169,14 @@ span.thumb svg { display: block; width: 100%; height: 100%; }
 .s-bar i { display: block; height: 100%; background: var(--accent); border-radius: 9px; transition: width .3s; }
 .s-clock { font: 600 14px var(--num); color: var(--ink2); font-variant-numeric: tabular-nums; min-width: 50px; text-align: right; }
 .s-body { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+/* On a short screen (a small phone, Larger text, a set with its weight) the figure gives way to the buttons: it is drawn
+   smaller, never cut off, down to a floor; below that the screen scrolls, still with a gap after the last button. */
+#session { padding-bottom: 0; }
+.s-body::after { content: ""; flex: none; height: calc(var(--safe-b) + 14px); }
+.s-body > .stage { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 110px; }
+.s-body > .stage > .stage-fig { flex: 1 1 auto; min-height: 0; align-items: stretch; }
+.s-body > .stage .anim { display: flex; flex-direction: column; justify-content: center; min-height: 0; }
+.s-body > .stage .anim > svg, .s-body > .stage .anim > .fig3d, .s-body > .stage .anim > .fig3d-wait { flex: 0 1 auto; min-height: 0; }
 .s-title { font-size: 25px; line-height: 1.15; font-weight: 750; letter-spacing: -.015em; margin: 10px 0 2px; }
 .s-meta { color: var(--ink2); font-size: 14.5px; margin-bottom: 8px; }
 /* the run timer: what to do now in big letters, the time left in bigger ones, the whole run as a strip */
@@ -253,6 +264,50 @@ span.thumb svg { display: block; width: 100%; height: 100%; }
 .effort { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 12px; }
 .effort button { min-height: 44px; border-radius: 10px; background: var(--bg3); font: 700 17px var(--num); }
 .effort button.on { background: var(--accent); color: var(--accent-ink); }
+/* a workout logged afterwards: each exercise with a box per set */
+.logex-list { margin-top: 12px; border-top: 1px solid var(--line); }
+.logex { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.logex .hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.logex .nm { font-weight: 650; min-width: 0; }
+.logex .nm small { display: block; margin-top: 2px; color: var(--ink2); font-size: 13px; font-weight: 550; }
+.logex.off .nm { color: var(--ink2); }
+.chipbtn { flex: none; padding: 8px 12px; min-height: 36px; border-radius: 99px; background: var(--bg3); color: var(--good); font-size: 13.5px; font-weight: 650; }
+.chipbtn.on { color: var(--ink2); }
+.logsets { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-top: 8px; }
+.logsets label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; font-weight: 650; color: var(--ink3); }
+.logsets input { width: 64px; min-height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg3); color: var(--ink); text-align: center; font: 650 19px var(--num); font-variant-numeric: tabular-nums; }
+.logsets em { font-style: normal; font-size: 13px; color: var(--ink2); padding-bottom: 13px; }
+.chips.when { margin-bottom: 4px; }
+.fixlink { display: block; min-height: 44px; padding: 10px 0; color: var(--ink2); font-size: 14px; font-weight: 650; text-align: left; }
+.verdict .odd { display: block; margin-top: 6px; color: var(--held); font-weight: 650; }
+/* an exercise's own: its goal set by hand, a note shown on its set screen */
+.goalrow { display: flex; align-items: center; gap: 10px; margin: 6px 0 10px; }
+/* a label, - value +: rows one above the other keep their buttons in line, on a narrow screen too (the value gives way) */
+.goalrow span { flex: 1 0 4.1em; font-weight: 650; color: var(--ink2); }
+.goalrow b { flex: 0 1 104px; min-width: 0; text-align: center; font: 700 20px var(--num); font-variant-numeric: tabular-nums; }
+.goalrow button { flex: none; width: 52px; height: 46px; border-radius: 12px; background: rgba(255, 255, 255, .09); font: 700 24px var(--num); }
+.exnote { margin-top: 10px; padding: 8px 12px; border-radius: 12px; background: rgba(201, 242, 77, .08); color: var(--ink); font-size: 14.5px; line-height: 1.35; }
+.exnote b { color: var(--accent); font-weight: 700; margin-right: 4px; }
+.kitline { margin: 10px 2px 12px; color: var(--ink2); }
+.kitline b { color: var(--ink); font-weight: 700; margin-right: 4px; }
+/* the run timer locked against pocket taps */
+.s-top .lockbtn { flex: none; width: 40px; height: 40px; border-radius: 11px; background: var(--bg3); color: var(--ink2); display: grid; place-items: center; }
+.s-top .lockbtn svg { width: 18px; height: 18px; }
+.tlock { position: fixed; inset: 0; z-index: 60; background: rgba(5, 8, 7, .55); display: flex; align-items: flex-end; justify-content: center;
+  padding: 0 16px calc(var(--safe-b) + 28px); touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.tlock-box { width: 100%; max-width: 420px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 18px 16px; border-radius: 20px; background: var(--bg2); border: 1px solid var(--line); color: var(--ink); text-align: center; }
+.tlock-box > svg { width: 26px; height: 26px; color: var(--accent); }
+.tlock-box b { font-size: 18px; }
+.tlock-box span { font-size: 14px; color: var(--ink2); }
+.tlock-btn { position: relative; overflow: hidden; margin-top: 10px; width: 100%; min-height: 56px; border-radius: 16px; background: var(--bg3); font-weight: 700; font-size: 16px; }
+.tlock-btn i { position: absolute; inset: 0; width: 0; background: rgba(201, 242, 77, .35); }
+.tlock-btn.holding i { width: 100%; transition: width .8s linear; }
+.tlock-btn em { position: relative; font-style: normal; }
+/* your plan: a tier per group */
+.tierpick { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+.tierpick > span { font-weight: 650; }
+.tierpick .chips { margin: 0; justify-content: flex-end; }
+.tierpick .chips button { min-width: 40px; }
 .map { display: flex; gap: 10px; justify-content: center; background: var(--fig); border-radius: 16px; padding: 12px 10px 8px; margin: 10px 0; }
 .map figure { margin: 0; width: 47%; max-width: 172px; text-align: center; }
 .map svg { width: 100%; height: auto; display: block; }
@@ -308,6 +363,8 @@ span.thumb svg { display: block; width: 100%; height: 100%; }
 .listrow > span:last-child small { margin-left: 4px; font-weight: 650; }
 .listrow small.ok { color: var(--good); }
 .listrow small.bad { color: var(--short); }
+.listrow small.wl { display: block; margin-top: 1px; }
+.part { color: var(--held); font-weight: 650; }
 .listrow.ahead { justify-content: flex-start; align-items: baseline; }
 .listrow.ahead b { flex: 0 0 38px; font-weight: 700; }
 .listrow.ahead > span, .listrow.ahead > span:last-child { flex: 1; text-align: left; max-width: none; color: var(--ink); }
@@ -450,3 +507,24 @@ button.listrow > span:last-child { color: var(--accent); }
 .also .r { flex: none; font-size: 14px; font-weight: 700; color: var(--accent); }
 .also.on .r { color: var(--good); }
 .alsocard .extras { border-top: 1px solid var(--line); margin-top: 0; padding-top: 2px; }
+.tag.new { color: var(--good); }
+/* the marathon's time on the plan's finish card */
+.finishtime { font: 800 52px/1.05 var(--num); letter-spacing: -.02em; color: var(--accent); margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
+/* gym mode: the switch on Today, a gym exercise's picture (its muscles and its kit), and its weight on a set */
+.seg.mode { margin-bottom: 12px; }
+.gymstage .stage-fig { padding: 34px 8px 26px; }
+.gymstage.sm .stage-fig { padding: 34px 8px 24px; }
+.gymstage .map { margin: 0; padding: 0; background: none; width: 100%; }
+.gymstage .map figure { max-width: 150px; }
+.gymstage.sm .map figure { max-width: 104px; }
+.gymstage .map figcaption { display: none; }
+.gymkit { position: absolute; left: 8px; top: 8px; right: 8px; display: flex; align-items: center; gap: 6px; min-width: 0; height: 30px; color: #334155; font-size: 12.5px; font-weight: 700; pointer-events: none; }
+.gymkit svg { flex: none; width: 30px; height: 20px; }
+span.thumb.gthumb { display: grid; place-items: center; padding: 8px 10px; }
+.wtrow { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 2px 0 6px; }
+.wtrow b { min-width: 150px; text-align: center; font: 700 17px var(--num); font-variant-numeric: tabular-nums; }
+.wtrow button { width: 48px; height: 44px; border-radius: 12px; background: var(--bg3); font: 700 22px var(--num); }
+.logsets .logw { margin-left: auto; }
+.logsets .logw input { width: 72px; }
+.banner.gymtip { margin: 0 0 12px; }
+.banner.gymtip .link { display: block; margin-top: 6px; }

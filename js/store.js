@@ -64,7 +64,7 @@
       }
     }
     const day = root.Engine.fromDate(new Date());
-    const name = "Calisthenics backup " + day + (withShots ? " with screenshots" : "") + ".json";
+    const name = "Strong to 26.2 backup " + day + (withShots ? " with screenshots" : "") + ".json";
     return new File([JSON.stringify(payload)], name, { type: "application/json" });
   }
   async function shareBackup(file) {

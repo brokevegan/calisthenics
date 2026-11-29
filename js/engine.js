@@ -12,7 +12,9 @@
   }
   function addDays(s, n) { const d = toDate(s); d.setDate(d.getDate() + n); return fromDate(d); }
   function daysBetween(a, b) { return Math.round((toDate(b) - toDate(a)) / DAY_MS); }
-  function isSunday(s) { return toDate(s).getDay() === 0; }
+  /** Is this date the plan's rest day: the last day of each plan week (a Sunday in the workbook's own calendar; with a
+      plan that begins on another weekday, the weekday before it). */
+  function isSunday(s) { return ((daysBetween(WB.start, s) % 7) + 7) % 7 === 6; }
 
   // ------------------------------------------------------------ groups, slots and levels
   const GROUPS = { push: "Push", pull: "Pull", legs: "Legs", core: "Core", lowback: "Lower Back" };
@@ -52,6 +54,13 @@
   // In the workbook's library but in no slot: the easier push-up.
   LEVELS.incline_pushup = { key: "incline_pushup", start: 1, lo: 8, hi: 15, unit: "reps", group: "push", role: "press", band: 1, extra: true };
 
+  // ---- gym mode (gym.js): the person's own gym, its exercises standing in for the bodyweight ones slot by slot. They
+  // join the exercise library (name, directions, muscles) but not the levels: tiers and checkpoint tests stay the
+  // bodyweight plan's.
+  const GYM = root.GYM || { ex: {}, slots: {}, kit: {} }, GYM_EX = GYM.ex;
+  Object.keys(GYM_EX).forEach(function (k) { if (!WB.exercises[k]) WB.exercises[k] = Object.assign({ cat: "gym" }, GYM_EX[k]); });
+  function isGym(key) { return !!(key && GYM_EX[key]); }
+
   const GROUP_BANDS = {};
   GROUP_ORDER.forEach(function (g) {
     const set = {};
@@ -81,6 +90,13 @@
     { key: "@first", label: "Easy set", unit: "free", note: "One easy set of your first exercise" },
   ];
   const WARMUP_SECONDS = 300;
+  // in the gym the warm-up starts with easy minutes on a bike or the elliptical, in place of the jumping jacks: three in
+  // a workout of 30 minutes or more, fewer in a shorter one, which would otherwise have no room left for a lift
+  function gymWarmup(minutes) {
+    const bike = minutes <= 10 ? 60 : minutes <= 20 ? 120 : 180;
+    return { list: [{ key: null, label: "Bike or elliptical", unit: "sec", amount: bike, note: "Easy: you can still talk" }].concat(WARMUP_S.slice(1)),
+      seconds: WARMUP_SECONDS - WARMUP_S[0].amount + bike };
+  }
   const SNACK = [
     { key: "chin_tuck", label: "Chin Tuck", unit: "reps", amount: 10 },
     { key: "doorway_pec", label: "Doorway Chest Stretch", unit: "sec_side", amount: 30 },
@@ -106,14 +122,14 @@
     { key: "cat_cow", label: "Cat-Cow", unit: "reps", amount: 6, note: "Slow reps" },
   ];
   const PREP_ITEMS = [
-    "Read how to do Monday's and Tuesday's moves (tap any exercise for its how-to).",
+    "Read how to do the first two days' moves (tap any exercise for its how-to).",
     "Test your table and chairs. The table must not tip or slide when you pull hard on the edge. Use a solid four-legged chair with its back against a wall.",
     "Find your spots: table, chairs, wall, a step, the couch. Use a mat or rug for floor moves, and socks or a towel on a smooth floor for slider curls.",
     "Do the posture wall test and record it on the Progress screen.",
-    "Choose your running loop (flat, 1-2 miles) and lay out shoes and clothes for Tuesday. Install MapMyRun if you haven't.",
-    "Put your training times in your calendar: weekdays 30-45 minutes, Saturday longer.",
+    "Choose your running loop (flat, 1-2 miles) and lay out shoes and clothes for your first run, on day 2. Install MapMyRun if you haven't.",
+    "Put your training times in your calendar: 30-45 minutes on training days, longer on long-run days ({d5}s).",
     "Take a 'before' photo from the side (optional, very motivating for posture).",
-    "Tell someone your goal and pick a marathon around Nov 6, 2027.",
+    "Tell someone your goal and pick a marathon on or near {race}.",
   ];
   const CHANGEOVER = 15;
 
@@ -123,7 +139,7 @@
     GROUP_ORDER.forEach(function (g) { tiers[g] = 1; });
     return {
       version: 1, tiers: tiers, goals: {}, topped: {}, pace: {}, done: {}, runs: [], tests: [], events: [], history: [],
-      seeds: {}, lastPicks: {}, minutes: { strength: 30, runDay: 20 }, snacks: {}, extras: {}, prep: {}, wall: [], shoes: null, shoesPast: [], photos: [], body: [],
+      seeds: {}, lastPicks: {}, minutes: { strength: 30, runDay: 20 }, snacks: {}, extras: {}, prep: {}, wall: [], shoes: null, shoesPast: [], photos: [], body: [], exNotes: {}, gym: {}, gymSwaps: {},
       settings: { voice: true, beeps: true, anim: true }, lastBackup: null, active: null,
     };
   }
@@ -131,6 +147,58 @@
   // ------------------------------------------------------------ the plan
   const TOTAL_DAYS = WB.weeks.length * 7;
   const RACE_IDX = (WB.weeks.length - 1) * 7 + 5;
+
+  // ---- the plan on the calendar
+  // The plan's 364 days lie on the calendar from one date, the day its day 0 (week 1's first day) falls on: the workbook's
+  // own is Monday, Nov 9, 2026. A person can lay it from any date (state.anchor): its weeks then begin on that weekday and
+  // rest on the weekday before, and race day is day 362, 51 weeks and 5 days on.
+  const WORKBOOK_START = WB.start;
+  const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  function setAnchor(date) { WB.start = date || WORKBOOK_START; WB.race = addDays(WB.start, RACE_IDX); return WB.start; }
+  /** The weekday name a day of the plan's week falls on: 0 its first day (Monday in the workbook), 5 the long run, 6 rest. */
+  function planWeekday(d) { return DAY_NAMES[(toDate(WB.start).getDay() + d) % 7]; }
+  /** A record (workout or run) of the plan now running, not of one restarted since (records made before plans were
+      numbered belong to the first). */
+  function samePlan(state, x) { return (x.plan || 1) === (state.planId || 1); }
+  /** Lays the plan on the calendar and starts the person on it, or starts it again: from `start` (any date), either at
+      week `week` (default 1, so `start` is day 1 of that week and race day follows), or fitted to a race on `race` (day 0
+      counted back from it: with less than 52 weeks the person begins at a later day of the plan, the days before let go;
+      with more, week 1 begins 52 weeks before the race and the time until then is for getting ready). `tiers` sets each
+      group's tier. A plan already under way is kept apart (state.pastPlans, the days done there) and the records made
+      in it stay the person's own (workouts, runs, tests, photos: Progress keeps them); they are marked with its number
+      so the new plan's weeks count only their own. Returns { anchor, from, race, week }. */
+  function planSetup(state, opts, today) {
+    let anchor, from;
+    if (opts.race) {
+      anchor = addDays(opts.race, -RACE_IDX);
+      from = Math.max(0, Math.min(RACE_IDX, daysBetween(anchor, opts.start)));
+    } else {
+      const w = Math.max(1, Math.min(WB.weeks.length, Math.round(opts.week || 1)));
+      anchor = addDays(opts.start, -(w - 1) * 7);
+      from = (w - 1) * 7;
+    }
+    const under = Object.keys(state.done || {}).length > 0;
+    if (under) {
+      const id = state.planId || 1;
+      state.history.forEach(function (h) { if (h.plan == null) h.plan = id; delete h.undo; });   // an undo belongs to its plan
+      state.runs.forEach(function (r) { if (r.plan == null) r.plan = id; });
+      state.pastPlans = state.pastPlans || [];
+      state.pastPlans.push({ plan: id, anchor: state.anchor || WORKBOOK_START, from: state.from || 0, done: state.done, ended: today || null });
+      state.planId = id + 1;
+    }
+    state.done = {}; state.from = from; state.anchor = anchor; state.fromSet = today || null; state.fromAsked = null;
+    state.seeds = {}; state.swaps = {}; state.gymSwaps = {}; state.active = null; state.runTimer = null;
+    if (opts.tiers) GROUP_ORDER.forEach(function (g) { if (opts.tiers[g]) state.tiers[g] = Math.max(1, Math.min(maxTier(g), Math.round(opts.tiers[g]))); });
+    setAnchor(anchor);
+    return { anchor: anchor, from: from, race: WB.race, week: Math.floor(from / 7) + 1 };
+  }
+  /** The plan moved on by n days (behind, the person would rather go on from today than catch up): what is not done yet
+      keeps its order from the new dates, and race day moves with it. Days done keep their own dates. */
+  function shiftPlan(state, n) {
+    state.anchor = addDays(state.anchor || WB.start, n);
+    setAnchor(state.anchor);
+    return WB.race;
+  }
 
   function planDay(idx) {
     const w = Math.floor(idx / 7) + 1, d = idx % 7;
@@ -318,6 +386,7 @@
   function reshuffle(state, idx) {
     state.seeds[idx] = (seedOf(state, idx) + 7919 + Date.now() % 100000) >>> 0;
     if (state.swaps) delete state.swaps[idx];
+    if (state.gymSwaps) delete state.gymSwaps[idx];
   }
 
   const RACE_WEEK_SKIP = { jump_lunge: 1, pistol: 1, nordic: 1, pogo: 1 };
@@ -363,32 +432,128 @@
     return [Math.round(r[0] * k / 5) * 5, Math.round(r[1] * k / 5) * 5];
   }
 
-  /** What a slot could hold instead of what it has now: the other unlocked exercises with the same job. */
-  function swapOptions(state, idx, slotNo) {
+  // ------------------------------------------------------------ gym mode: weights
+  // Loaded gym exercises go by double progression: the reps goal rises a rep at a time (as the plan's own goals do) up
+  // to the top of its range; met there on every set, the weight goes up a step and the reps start again from the
+  // bottom. Dumbbells go in 5 lb steps up to the heaviest pair in the rack (Settings, 50 lb unless changed), the cable
+  // stack in its own steps (10 lb unless changed). At the heaviest dumbbell the reps stay at the top. Each exercise's
+  // goal and weight is state.gym[key] = { reps, w }; a cutback week, the last weeks and an easier day ease them as the
+  // plan eases its own goals, without changing them.
+  const DB_STEP = 5, CABLE_MAX = 300;
+  function gymSet(state) {
+    const s = state.settings || {};
+    return { dbMax: Math.max(10, Math.min(150, +s.dbMax || 50)), cableStep: +s.cableStep === 5 ? 5 : 10 };
+  }
+  function weightStep(state, load) { return load === "cable" ? gymSet(state).cableStep : DB_STEP; }
+  /** A weight the gym has for that kind of load: a whole number of steps, from one step to the heaviest. */
+  function gymWeight(state, load, w) {
+    if (load === "bw" || w == null || !isFinite(w)) return null;
+    const step = weightStep(state, load), max = load === "cable" ? CABLE_MAX : gymSet(state).dbMax;
+    return Math.max(step, Math.min(Math.floor(max / step) * step, Math.floor(w / step + 1e-9) * step));
+  }
+  /** A gym exercise's goal and weight now: { reps, w (null for body weight), top }. */
+  function gymOf(state, key) {
+    const g = GYM_EX[key], s = (state.gym && state.gym[key]) || {};
+    return { reps: s.reps != null ? Math.max(g.lo, Math.min(g.hi, s.reps)) : g.lo, w: g.load === "bw" ? null : gymWeight(state, g.load, s.w != null ? s.w : g.start), top: !!s.top };
+  }
+  /** The gym's choices for slot slotNo of the plan's day d, or null where the bodyweight exercise stays. */
+  function gymChoices(d, slotNo) { const s = GYM.slots[d]; return (s && s[slotNo] && s[slotNo].filter(isGym)) || null; }
+  function gymItem(state, day, key, meta) {
+    const g = GYM_EX[key], now = gymOf(state, key), base = now.reps, step = now.w != null ? weightStep(state, g.load) : 0;
+    let goal = base, w = now.w;
+    // as the plan eases its own goals: the last weeks the reps and the weight, a cutback week the weight (or, at the
+    // lightest weight or with none, the reps)
+    if (day.w >= 50) { goal = Math.max(g.lo, Math.floor(base * 0.8)); if (w != null) w = Math.max(step, w - step); }
+    else if (day.cutback) { if (w != null && w - step >= step) w -= step; else goal = Math.max(g.lo, base - stepOf(g.unit)); }
+    const sets = Math.max(1, day.w === 52 ? 1 : day.sets);
+    return {
+      key: key, name: g.name, group: meta.g, role: meta.role, unit: g.unit, lo: g.lo, hi: g.hi, baseGoal: base, goal: goal, eased: goal !== base || w !== now.w,
+      sets: sets, planSets: sets, main: !!meta.main, keep: !!meta.keep, fixed: !!meta.fixed, rest: restRange(state, !!g.short || !!meta.fixed), logs: [],
+      gym: true, load: g.load, weight: w, baseWeight: now.w,
+    };
+  }
+  function gymPick(state, day, slotNo, taken, rng, want) {
+    const choices = gymChoices(day.d, slotNo);
+    if (!choices || !choices.length) return null;
+    if (want && choices.indexOf(want) >= 0) return want;
+    if (want && LEVELS[want]) return null;      // the person swapped a bodyweight exercise in here
+    const pool = choices.filter(function (k) { return !taken[k]; });
+    if (!pool.length) return null;
+    const recent = state.lastPicks["g" + day.d] || [];
+    return weightedPick(pool, function (k) { return (k === choices[0] ? 2 : 1) * (recent.indexOf(k) >= 0 ? 0.35 : 1); }, rng);
+  }
+  /** The person's own goal and weight for a gym exercise, set by hand (Yours, in its how-to): kept within its range and
+      to the gym's weights, and kept as an event of the day. Returns what it is now. */
+  function setGym(state, key, v, today) {
+    const g = GYM_EX[key];
+    if (!g) return null;
+    const from = gymOf(state, key);
+    const reps = v.reps != null && isFinite(v.reps) ? Math.max(g.lo, Math.min(g.hi, Math.round(v.reps / stepOf(g.unit)) * stepOf(g.unit))) : from.reps;
+    const w = g.load === "bw" ? null : v.w != null ? gymWeight(state, g.load, v.w) : from.w;
+    if (reps === from.reps && w === from.w) return from;
+    state.gym = state.gym || {};
+    state.gym[key] = w == null ? { reps: reps } : { reps: reps, w: w };
+    addEvent(state, today, { type: "gym", key: key, from: { reps: from.reps, w: from.w }, to: { reps: reps, w: w } });
+    return gymOf(state, key);
+  }
+
+  /** What a slot could hold instead of what it has now: the other unlocked exercises with the same job (in gym mode,
+      the gym's other choices for it first, then those). */
+  function swapOptions(state, idx, slotNo, mode) {
     const day = planDay(idx), slot = (DAY_SLOTS[day.d] || [])[slotNo];
     if (!slot || slot.meta.fixed) return [];
     const now = {};
-    pickExercises(state, day, makeRng(seedOf(state, idx))).forEach(function (it) { now[it.key] = true; });
-    return poolFor(state, slot.meta.role, now, day);
+    pickExercises(state, day, makeRng(seedOf(state, idx)), mode).forEach(function (it) { now[it.key] = true; });
+    const body = poolFor(state, slot.meta.role, now, day), gym = mode === "gym" ? gymChoices(day.d, slotNo) : null;
+    return gym ? gym.filter(function (k) { return !now[k]; }).concat(body) : body;
   }
-  function setSwap(state, idx, slotNo, key) {
-    state.swaps = state.swaps || {};
-    (state.swaps[idx] = state.swaps[idx] || {})[slotNo] = key;
+  function setSwap(state, idx, slotNo, key, mode) {
+    const name = mode === "gym" ? "gymSwaps" : "swaps";
+    state[name] = state[name] || {};
+    (state[name][idx] = state[name][idx] || {})[slotNo] = key;
   }
-  function pickExercises(state, day, rng) {
-    const taken = {}, items = [], swaps = (state.swaps && state.swaps[day.idx]) || {};
+  /** The item an exercise swapped in mid-workout makes for slot slotNo of plan day idx: as the day would build it (its
+      goal eased in a cutback week, the last weeks, or on an easier day), with the sets the workout already has for the
+      exercise it replaces. Null if it does not fit that slot or is not open. */
+  function swapInItem(state, idx, slotNo, key, old) {
+    const day = planDay(idx), slot = (DAY_SLOTS[day.d] || [])[slotNo];
+    if (!slot || slot.meta.fixed) return null;
+    let it;
+    if (isGym(key)) {
+      if ((gymChoices(day.d, slotNo) || []).indexOf(key) < 0) return null;
+      it = gymItem(state, day, key, slot.meta);
+    } else {
+      if (!LEVELS[key] || LEVELS[key].role !== slot.meta.role || !isUnlocked(state, key)) return null;
+      it = makeItem(state, day, key, slot.meta);
+    }
+    it.slot = slotNo;
+    if (old.easyDay) { it.goal = Math.max(it.lo, Math.min(it.goal, it.baseGoal - stepOf(it.unit))); it.eased = true; it.easyDay = true; }
+    it.sets = old.sets; it.planSets = old.planSets != null ? old.planSets : old.sets;
+    return it;
+  }
+  function pickExercises(state, day, rng, mode) {
+    const gym = mode === "gym", taken = {}, items = [], swaps = ((gym ? state.gymSwaps : state.swaps) || {})[day.idx] || {};
     // an exercise the person swapped in is theirs: no other slot may take it first
     Object.keys(swaps).forEach(function (n) { taken[swaps[n]] = true; });
     (DAY_SLOTS[day.d] || []).forEach(function (slot, slotNo) {
       if (!unlockedIn(state, slot).length) return;
       if (day.w === 52 && slot.levels.every(function (l) { return RACE_WEEK_SKIP[l.key]; })) return;
+      // in gym mode a slot with gym choices takes one of them (unless the person swapped a bodyweight one in)
+      const g = gym ? gymPick(state, day, slotNo, taken, rng, swaps[slotNo]) : null;
+      if (g) {
+        taken[g] = true;
+        const gi = gymItem(state, day, g, slot.meta);
+        gi.slot = slotNo;
+        items.push(gi);
+        return;
+      }
       const anchor = anchorOf(state, slot);
       let key;
       if (slot.meta.fixed) key = anchor.key;
       else {
         const pool = poolFor(state, slot.meta.role, taken, day);
         if (!pool.length) return;
-        const recent = state.lastPicks[day.d] || [];
+        const recent = state.lastPicks[(gym ? "g" : "") + day.d] || [];
         key = weightedPick(pool, function (k) {
           let v = k === anchor.key && !state.topped[k] ? 3 : 1;
           if (LEVELS[k].extra) v *= 0.5;
@@ -409,7 +574,7 @@
   // ------------------------------------------------------------ fitting to the timeframe
   const REP_SECONDS = { ytw: 9, snow_angel: 6, superman: 4, back_ext: 4, bird_dog: 5, reverse_hyper: 3.5, wall_angel: 4, chin_row: 4.5,
     row_bent: 4, row_straight: 4, row_elev: 4, archer_row: 4.5, slider_curl: 4, nordic: 6 };
-  function secondsPerRep(state, key) { return state.pace[key] || REP_SECONDS[key] || 3.5; }
+  function secondsPerRep(state, key) { return state.pace[key] || REP_SECONDS[key] || (isGym(key) ? 4 : 3.5); }
   function setSeconds(state, item) {
     const g = item.goal;
     switch (item.unit) {
@@ -421,12 +586,15 @@
     }
   }
   function restAt(item, r) { return item.rest[0] + (item.rest[1] - item.rest[0]) * r; }
+  // (in the gym, the next exercise takes longer to set up: dumbbells from the rack, a pulley moved, the bench set)
+  const GYM_CHANGEOVER = 40;
+  function changeover(next) { return next && next.gym ? GYM_CHANGEOVER : CHANGEOVER; }
   function workSeconds(state, items, r) {
     let t = 0;
     items.forEach(function (it, i) {
       const rest = restAt(it, r);
       t += setSeconds(state, it) * it.sets + rest * (it.sets - 1);
-      if (i < items.length - 1) t += rest + CHANGEOVER;
+      if (i < items.length - 1) t += rest + changeover(items[i + 1]);
     });
     return t;
   }
@@ -441,13 +609,18 @@
     i = lastIndexWhere(items, function (it) { return !it.keep && it.sets > 1; });
     if (i >= 0) { items[i].sets--; return true; }
     i = lastIndexWhere(items, function (it) { return !it.keep; });
-    if (i >= 0) { items.splice(i, 1); return true; }
+    if (i >= 0) {
+      // (before the day's last lift goes, a posture move comes down to one set: a very short workout keeps both)
+      const k = lastIndexWhere(items, function (it) { return it.keep && it.sets > 1; });
+      if (k >= 0 && items.filter(function (it) { return !it.keep; }).length === 1) { items[k].sets--; return true; }
+      items.splice(i, 1); return true;
+    }
     i = lastIndexWhere(items, function (it) { return it.sets > 1; });
     if (i >= 0) { items[i].sets--; return true; }
     return false;
   }
 
-  function fitToTime(state, day, items, budget, rng, easy) {
+  function fitToTime(state, day, items, budget, rng, easy, gym) {
     while (workSeconds(state, items, 0) > budget && shrink(items)) { /* keep shrinking */ }
     const tooTight = workSeconds(state, items, 0) > budget;
     let extras = 0;
@@ -463,14 +636,21 @@
       if (extras < 2 && day.w < 50) {
         const taken = {};
         items.forEach(function (it) { taken[it.key] = true; });
-        const roles = {};
-        (DAY_SLOTS[day.d] || []).forEach(function (s) { if (!s.meta.fixed) roles[s.meta.role] = s.meta; });
-        const pool = [];
-        Object.keys(roles).forEach(function (role) { poolFor(state, role, taken, day).forEach(function (k) { pool.push(k); }); });
+        const roles = {}, pool = [], metaOf = {};
+        if (gym) {
+          // in the gym, more of the day's gym choices not in the workout (from slots open at the person's tier)
+          (DAY_SLOTS[day.d] || []).forEach(function (s, n) {
+            if (s.meta.fixed || !unlockedIn(state, s).length) return;
+            (gymChoices(day.d, n) || []).forEach(function (k) { if (!taken[k] && !metaOf[k]) { metaOf[k] = s.meta; pool.push(k); } });
+          });
+        } else {
+          (DAY_SLOTS[day.d] || []).forEach(function (s) { if (!s.meta.fixed) roles[s.meta.role] = s.meta; });
+          Object.keys(roles).forEach(function (role) { poolFor(state, role, taken, day).forEach(function (k) { pool.push(k); }); });
+        }
         if (pool.length) {
           const key = pool[Math.floor(rng() * pool.length)];
-          const extra = makeItem(state, day, key, { main: false, keep: false });
-          const cost = setSeconds(state, extra) * extra.sets + extra.rest[1] * extra.sets + CHANGEOVER;
+          const extra = gym ? gymItem(state, day, key, { g: metaOf[key].g, role: metaOf[key].role, main: false, keep: false }) : makeItem(state, day, key, { main: false, keep: false });
+          const cost = setSeconds(state, extra) * extra.sets + extra.rest[1] * extra.sets + changeover(extra);
           if (full + cost <= budget) { items.push(extra); extras++; continue; }
         }
       }
@@ -498,22 +678,28 @@
   /** About how long a list of guided moves takes, in whole minutes. */
   function guideMinutes(list) { return Math.max(1, Math.round(list.reduce(function (t, g) { return t + guideSeconds(g); }, 0) / 60)); }
 
+  /** A day's workout. opts: warmup (false: none, a run came first), easy (the easier day), practice, mode ("gym": the
+      person's gym, gym.js; anything else the bodyweight plan). */
   function buildWorkout(state, idx, minutes, opts) {
     opts = opts || {};
-    const day = planDay(idx), rng = makeRng(seedOf(state, idx));
+    const day = planDay(idx), rng = makeRng(seedOf(state, idx)), gym = opts.mode === "gym" && !opts.practice;
     const cool = day.finish.map(parseDose);
     const coolSec = cool.reduce(function (t, g) { return t + guideSeconds(g); }, 0);
     const out = { idx: idx, title: day.title, week: day.w, minutes: minutes, note: day.note, items: [], warmup: [], cool: cool,
       tests: [], restR: 0.5, estSeconds: coolSec, tooTight: false, maxedOut: false, mobilityOnly: day.mobilityOnly };
+    if (gym) out.mode = "gym";
     if (day.mobilityOnly) return out;
-    if (opts.warmup !== false) out.warmup = WARMUP_S.map(function (g) { return Object.assign({}, g); });
-    const warmSec = out.warmup.length ? WARMUP_SECONDS : 0;
-    // (an easier day, chosen when tired: no checkpoint test; a tired max would say little, and the test waits)
-    if (!opts.practice && !opts.easy) out.tests = testsDue(state, day);
+    const gw = gym ? gymWarmup(minutes) : null;
+    if (opts.warmup !== false) out.warmup = (gym ? gw.list : WARMUP_S).map(function (g) { return Object.assign({}, g); });
+    const warmSec = out.warmup.length ? (gym ? gw.seconds : WARMUP_SECONDS) : 0;
+    // (an easier day, chosen when tired: no checkpoint test; a tired max would say little, and the test waits. A gym
+    // workout too: the tests are the bodyweight plan's, done in a bodyweight workout)
+    if (!opts.practice && !opts.easy && !gym) out.tests = testsDue(state, day);
+    if (gym && !opts.easy) out.testsWait = testsDue(state, day);
     let testSec = 0;
     out.tests.forEach(function (g) { TESTS[g].forEach(function () { testSec += 150; }); });
     const budget = minutes * 60 - warmSec - coolSec - testSec;
-    const items = pickExercises(state, day, rng);
+    const items = pickExercises(state, day, rng, gym ? "gym" : null);
     // an easier day (the person said they are tired): each goal a step lower and one set fewer, and like a cutback
     // week's goals they do not raise anything (eased), so the next normal day picks up where the goals were
     if (opts.easy) {
@@ -524,7 +710,7 @@
       });
       out.easy = true;
     }
-    const fit = fitToTime(state, day, items, budget, rng, !!opts.easy);
+    const fit = fitToTime(state, day, items, budget, rng, !!opts.easy, gym);
     out.items = items;
     out.restR = fit.r;
     out.tooTight = fit.tooTight;
@@ -538,15 +724,17 @@
     const dn = state.done[idx] = state.done[idx] || {};
     dn[part] = rec;
     if (isComplete(state, idx) && !dn.date) {
-      dn.date = today;
+      // a day is done on the later of its parts' days (a run can be logged afterwards, on the day it was run)
+      const when = [dn.run && dn.run.date, dn.strength && dn.strength.date, today].filter(Boolean).sort().pop();
+      dn.date = when;
       const day = planDay(idx);
       const first = (day.w - 1) * 7;
       let weekDone = true;
       for (let i = first; i < first + 6; i++) if (!isComplete(state, i)) weekDone = false;
       if (weekDone) {
-        addEvent(state, today, { type: "week", w: day.w });
+        addEvent(state, when, { type: "week", w: day.w });
         const ph = WB.phases.filter(function (p) { return p.b === day.w; })[0];
-        if (ph) addEvent(state, today, { type: "phase", name: ph.name });
+        if (ph) addEvent(state, when, { type: "phase", name: ph.name });
       }
       return true;
     }
@@ -555,7 +743,78 @@
 
   function roundFive(n) { return Math.floor(n / 5) * 5; }
 
+  /** Learns the person's pace from sets they counted themselves (not to the app's count). */
+  function learnPace(state, item, logs) {
+    logs.forEach(function (l) {
+      if ((item.unit === "reps" || item.unit === "side") && l.ms && l.actual && !l.paced) {
+        const rate = l.ms / 1000 / l.actual / (item.unit === "side" ? 2 : 1);
+        if (rate >= 1.5 && rate <= 15) {
+          const was = state.pace[item.key];
+          state.pace[item.key] = was ? was * 0.7 + rate * 0.3 : rate;
+        }
+      }
+    });
+  }
+  /** A gym exercise's sets: its record (the weight with it, and each set's weight where one differed) and its goal and
+      weight for next time, by double progression. A weight the person changed on the day is theirs from then on, the
+      reps goal starting from what they did at it. */
+  function applyGymGoal(state, item, report) {
+    const g = GYM_EX[item.key], logs = (item.logs || []).filter(Boolean), planned = item.sets;
+    const rec = { key: item.key, name: item.name, goal: item.goal, unit: item.unit, gym: true, group: item.group, load: item.load, sets: [] };
+    if (item.weight != null) rec.weight = item.weight;
+    const cur = gymOf(state, item.key);
+    if (item.skipped || !logs.length) {
+      rec.result = "skipped";
+      if (!item.skipped) rec.notDone = true;
+      rec.next = cur.reps;
+      if (cur.w != null) rec.nextWeight = cur.w;
+      report.push(rec);
+      return;
+    }
+    const actuals = logs.map(function (l) { return l.actual; });
+    const ws = logs.map(function (l) { return l.w != null ? l.w : item.weight; });
+    const used = ws[ws.length - 1];
+    rec.sets = actuals;
+    if (used != null) rec.weight = used;
+    if (item.weight != null && ws.some(function (w) { return w !== used; })) rec.ws = ws;
+    const allDone = logs.length >= planned;
+    const allMet = allDone && actuals.every(function (a) { return a >= item.goal; });
+    rec.result = allMet ? "met" : "short";
+    rec.topped = false;
+    if (!allDone) rec.planned = planned;
+    const base = item.baseGoal, baseW = item.baseWeight != null ? item.baseWeight : null, step = stepOf(g.unit);
+    const next = { reps: cur.reps, w: cur.w, top: cur.top };
+    if (item.weight != null && used !== item.weight) {
+      const at = actuals.filter(function (a, i) { return ws[i] === used; });
+      next.w = gymWeight(state, g.load, used);
+      next.reps = Math.max(g.lo, Math.min(g.hi, Math.min.apply(null, at)));
+      next.top = false;
+      rec.chose = true;
+    } else if (allMet && !item.eased) {
+      const low = Math.min.apply(null, actuals);
+      if (low >= g.hi) {
+        const up = baseW != null ? gymWeight(state, g.load, baseW + weightStep(state, g.load)) : null;
+        if (up != null && up > baseW && !(g.max && up > g.max)) { next.w = up; next.reps = g.lo; next.top = false; rec.heavier = true; }
+        else { next.reps = g.hi; next.top = true; rec.topped = true; }     // body weight, or the heaviest there is
+      } else {
+        let n = base + step;
+        if (low >= base + 2 * step) n = isSec(g.unit) ? roundFive(low) : low;
+        next.reps = Math.min(g.hi, n);
+      }
+    }
+    state.gym = state.gym || {};
+    const keep = { reps: next.reps };
+    if (next.w != null) keep.w = next.w;
+    if (next.top) keep.top = true;
+    state.gym[item.key] = keep;
+    rec.next = next.reps;
+    if (next.w != null) rec.nextWeight = next.w;
+    learnPace(state, item, logs);
+    report.push(rec);
+  }
+
   function applyGoal(state, item, report) {
+    if (item.gym && isGym(item.key)) { applyGymGoal(state, item, report); return; }
     const logs = (item.logs || []).filter(Boolean);
     const planned = item.sets;
     if (item.skipped || !logs.length) {
@@ -580,16 +839,8 @@
         state.goals[item.key] = Math.min(item.hi, next);
       }
     }
-    logs.forEach(function (l) {
-      // a set done to the app's count says nothing about the person's own pace
-      if ((item.unit === "reps" || item.unit === "side") && l.ms && l.actual && !l.paced) {
-        const rate = l.ms / 1000 / l.actual / (item.unit === "side" ? 2 : 1);
-        if (rate >= 1.5 && rate <= 15) {
-          const was = state.pace[item.key];
-          state.pace[item.key] = was ? was * 0.7 + rate * 0.3 : rate;
-        }
-      }
-    });
+    // (a set done to the app's count says nothing about the person's own pace)
+    learnPace(state, item, logs);
     rec.next = goalOf(state, item.key);
     report.push(rec);
   }
@@ -603,10 +854,21 @@
     }
     const before = {};
     GROUP_ORDER.forEach(function (g) { before[g] = groupStatus(state, g).earned; });
+    // what this workout changes, kept with it until the next one so it can be taken back (undoLastWorkout)
+    const undo = { goals: {}, topped: {}, pace: {} }, was = function (v) { return v != null ? v : null; };
+    session.items.forEach(function (it) {
+      undo.goals[it.key] = was(state.goals[it.key]); undo.topped[it.key] = was(state.topped[it.key]); undo.pace[it.key] = was(state.pace[it.key]);
+      if (it.gym) { undo.gym = undo.gym || {}; undo.gym[it.key] = state.gym && state.gym[it.key] ? Object.assign({}, state.gym[it.key]) : null; }
+    });
     session.items.forEach(function (it) { applyGoal(state, it, items); });
     if (session.kind === "workout") {
-      state.lastPicks[planDay(session.idx).d] = session.items.map(function (it) { return it.key; });
-      state.history.push({ idx: session.idx, date: today, minutes: session.minutes, effort: extra.effort || null, activeSec: extra.activeSec || null, items: items });
+      // (the gym's workouts keep their own list of recent picks, so a week in the gym doesn't change the bodyweight ones')
+      const gym = session.mode === "gym", pk = (gym ? "g" : "") + planDay(session.idx).d;
+      undo.picks = was(state.lastPicks[pk]);
+      state.lastPicks[pk] = session.items.map(function (it) { return it.key; });
+      state.history.forEach(function (h) { delete h.undo; });
+      state.history.push({ idx: session.idx, date: today, minutes: session.minutes, effort: extra.effort || null, activeSec: extra.activeSec || null, items: items, undo: undo, plan: state.planId || 1 });
+      if (gym) state.history[state.history.length - 1].mode = "gym";
       if (session.feel) state.history[state.history.length - 1].feel = session.feel;
       if (extra.note) state.history[state.history.length - 1].note = String(extra.note).slice(0, 500);
       const met = items.filter(function (i) { return i.result === "met"; }).length;
@@ -648,11 +910,89 @@
     const day = planDay(idx);
     const ev = evaluateRun(state, day, log);
     const rec = Object.assign({ idx: idx, date: today, week: day.w, title: day.run.title, test: !!day.run.test, race: !!day.run.race }, log,
-      { verdict: ev.verdict, pct: ev.pct, target: ev.target });
+      { verdict: ev.verdict, pct: ev.pct, target: ev.target, plan: state.planId || 1 });
     state.runs.push(rec);
     const dayComplete = markPart(state, idx, "run", { date: today, verdict: ev.verdict }, today);
     return { run: rec, evaluation: ev, dayComplete: dayComplete };
   }
+  /** A goal the person sets themself (clearly too easy or too hard, or eased after a niggle): rounded to the exercise's
+      step and kept within its range. Below the top it is no longer "topped" (the top is not being met), so a test it
+      had earned waits until it is met again; at the top it still has to be met to count. Kept as an event of the day.
+      Returns the goal now. */
+  function setGoal(state, key, value, today) {
+    const lv = LEVELS[key];
+    if (!lv || !isFinite(value)) return null;
+    const step = stepOf(lv.unit), from = goalOf(state, key);
+    const v = Math.max(lv.lo, Math.min(lv.hi, Math.round(value / step) * step));
+    if (v === from) return v;
+    state.goals[key] = v;
+    if (v < lv.hi) delete state.topped[key];
+    addEvent(state, today, { type: "goal", key: key, from: from, to: v });
+    return v;
+  }
+
+  // ---- mistakes put right
+  /** A part of a day taken back (a workout undone, a run deleted): the day waits again, and the week's "complete" (and
+      its phase's) go when the week no longer is. */
+  function unmarkPart(state, idx, part) {
+    const dn = state.done[idx];
+    if (!dn || !dn[part]) return;
+    const was = isComplete(state, idx), day = planDay(idx);
+    delete dn[part];
+    if (!dn.run && !dn.strength) delete state.done[idx];
+    else delete dn.date;
+    if (was) {
+      const ph = WB.phases.filter(function (p) { return p.b === day.w; })[0];
+      state.events = state.events.filter(function (e) { return !(e.type === "week" && e.w === day.w) && !(ph && e.type === "phase" && e.name === ph.name); });
+    }
+  }
+  /** Takes back the latest workout (saved by mistake, or with numbers wrong): its record goes, the day's strength part
+      waits again, and the goals, paces and picks it changed go back to what they were. Only the latest, and only one
+      saved with its undo note (older versions kept none): otherwise null. Returns the record taken off. */
+  function undoLastWorkout(state) {
+    const h = state.history[state.history.length - 1];
+    if (!h || !h.undo) return null;
+    const u = h.undo, put = function (map, from) { Object.keys(from).forEach(function (k) { if (from[k] == null) delete map[k]; else map[k] = from[k]; }); };
+    put(state.goals, u.goals); put(state.topped, u.topped); put(state.pace, u.pace);
+    if (u.gym) { state.gym = state.gym || {}; put(state.gym, u.gym); }
+    if (h.idx != null) {
+      const d = (h.mode === "gym" ? "g" : "") + planDay(h.idx).d;
+      if (u.picks == null) delete state.lastPicks[d]; else state.lastPicks[d] = u.picks;
+      unmarkPart(state, h.idx, "strength");
+    }
+    state.history.pop();
+    return h;
+  }
+  /** Whether a run is the one its plan day counts as done (a run of this plan, not of one restarted since). */
+  function runCounts(state, r) { const dn = state.done[r.idx]; return samePlan(state, r) && !!dn && !!dn.run && dn.run.date === r.date; }
+  /** The run at position `at` in the records put right afterwards (a typo, a misread screenshot, the wrong day): its
+      numbers, effort, note and day, judged again against its plan day's target. The day it can move to is the caller's
+      to keep in order. */
+  function editRun(state, at, log, date) {
+    const r = state.runs[at];
+    if (!r || r.idx == null) return null;
+    const idx = r.idx, counts = runCounts(state, r);
+    const ev = evaluateRun(state, planDay(idx), log);
+    ["distanceMi", "durationSec", "paceSec", "effort", "note"].forEach(function (k) { if (log[k] == null || log[k] === "") delete r[k]; else r[k] = log[k]; });
+    r.date = date; r.verdict = ev.verdict; r.pct = ev.pct; r.target = ev.target;
+    const dn = state.done[idx];
+    if (counts && dn && dn.run) {
+      dn.run.date = date; dn.run.verdict = ev.verdict;
+      if (dn.date) dn.date = [dn.run.date, dn.strength && dn.strength.date].filter(Boolean).sort().pop();
+    }
+    return r;
+  }
+  /** The run at position `at` deleted: its record goes, and if its plan day counted it, that day's run waits again.
+      Returns the record (its screenshot is the caller's to delete), or null. */
+  function deleteRun(state, at) {
+    const r = state.runs[at];
+    if (!r) return null;
+    const counts = r.idx != null && runCounts(state, r);
+    state.runs.splice(at, 1);
+    if (counts) unmarkPart(state, r.idx, "run");
+    return r;
+  }
+
   // ---- the person's own running
   /** What kind of run a planned run is: "walkrun", "test", "easy", "long", "extended", "hills", "intervals", "tempo",
       "half", "marathon" (marathon-pace work) or "race". */
@@ -681,12 +1021,13 @@
       next    the next mile test in the plan from day `from` on: {idx, week, date}, or null */
   function runFacts(state, from) {
     const kind = function (r) { return r.idx == null ? null : runKind(planDay(r.idx).run); };
+    // a run in the heat counts as the time it would have taken on a cool day (heatAdjust)
     const tests = state.runs.filter(function (r) { return r.test && r.durationSec; })
-      .map(function (r) { return { date: r.date, week: r.week, sec: r.durationSec }; })
+      .map(function (r) { return { date: r.date, week: r.week, sec: cooled(r.durationSec, r.heat), ran: r.durationSec, hot: r.heat || null }; })
       .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
     const EASY = { easy: 1, long: 1, walkrun: 1 };      // not the extended runs: they have a faster stretch in the middle
     const paces = state.runs.filter(function (r) { return r.paceSec && r.distanceMi && EASY[kind(r)]; }).slice(-5)
-      .map(function (r) { return r.paceSec; }).sort(function (a, b) { return a - b; });
+      .map(function (r) { return cooled(r.paceSec, r.heat); }).sort(function (a, b) { return a - b; });
     const mid = paces.length % 2 ? paces[(paces.length - 1) / 2] : (paces[paces.length / 2 - 1] + paces[paces.length / 2]) / 2;
     const goalSec = state.settings && state.settings.goalSec;
     let next = null;
@@ -697,6 +1038,24 @@
     return { tests: tests, easy: paces.length >= 2 ? { sec: Math.round(mid), n: paces.length } : null,
       goal: goalSec ? { sec: goalSec, pace: Math.round(goalSec / 26.2188) } : null, next: next };
   }
+  // ------------------------------------------------------------ running in the heat
+  // A runners' rule of thumb: add the temperature and the dew point (°F) and slow every pace by the share the sum calls
+  // for: 100 or less none, 120 about 1%, 150 about 4.5%, 170 about 8%; over 180, hard running is better left for a
+  // cooler time. Without a dew point, a middling one (20 °F below the temperature) is taken.
+  const HEAT_STEPS = [[100, 0], [110, 0.5], [120, 1], [130, 2], [140, 3], [150, 4.5], [160, 6], [170, 8], [180, 10]];
+  function heatAdjust(tempF, dewF) {
+    if (typeof tempF !== "number" || !isFinite(tempF)) return null;
+    const guessed = typeof dewF !== "number" || !isFinite(dewF), dew = guessed ? tempF - 20 : Math.min(dewF, tempF), sum = Math.round(tempF + dew);
+    let pct = sum >= 180 ? 10 : 0;
+    for (let i = 1; i < HEAT_STEPS.length && sum < 180; i++) {
+      const a = HEAT_STEPS[i - 1], b = HEAT_STEPS[i];
+      if (sum <= b[0]) { pct = sum <= a[0] ? a[1] : a[1] + (b[1] - a[1]) * (sum - a[0]) / (b[0] - a[0]); break; }
+    }
+    return { sum: sum, pct: Math.round(pct * 10) / 10, dewGuessed: guessed, tooHot: sum > 180 };
+  }
+  /** Seconds run in the heat (pct slower, kept with the run) as they would have been on a cool day. */
+  function cooled(sec, pct) { return pct ? Math.round(sec / (1 + pct / 100)) : sec; }
+
   // ------------------------------------------------------------ running shoes
   // The miles on the pair in use: what it had on it when the person entered it, plus every run since. Most running shoes
   // last 300 to 500 miles, so the app suggests a look at a limit (400 unless changed). The plan runs about 820 miles, so
@@ -739,9 +1098,11 @@
     const sets = {};
     state.history.forEach(function (h) {
       h.items.forEach(function (it) {
-        const top = (it.sets || []).reduce(function (m, v) { return Math.max(m, v || 0); }, 0);
-        if (top > 0 && (!sets[it.key] || top > sets[it.key].best)) {
-          sets[it.key] = { key: it.key, name: it.name, unit: it.unit, best: top, date: h.date, group: LEVELS[it.key] ? LEVELS[it.key].group : null };
+        const b = bestSet(it);
+        if (b && (!sets[it.key] || b.score > sets[it.key].score)) {
+          sets[it.key] = { key: it.key, name: it.name, unit: it.unit, best: b.n, score: b.score, date: h.date, group: LEVELS[it.key] ? LEVELS[it.key].group : it.group || null };
+          if (b.w != null) { sets[it.key].weight = b.w; sets[it.key].load = it.load || null; }
+          if (it.gym) sets[it.key].gym = true;
         }
       });
     });
@@ -784,11 +1145,13 @@
   // 1.15 from the half.
   const RACES = [["5K", 3.10686], ["10K", 6.21371], ["Half marathon", 13.1094], ["Marathon", 26.2188]];
   function predictRaces(state) {
-    const half = state.runs.filter(function (r) { return r.idx != null && runKind(planDay(r.idx).run) === "half" && r.durationSec; }).pop();
+    // the half-marathon trial counts only when it was (about) the whole distance: one cut short, or logged with a slip,
+    // would read as a half run at that pace and promise far too fast a marathon; then the mile test speaks
+    const half = state.runs.filter(function (r) { return r.idx != null && runKind(planDay(r.idx).run) === "half" && r.durationSec && (r.distanceMi == null || r.distanceMi > 12.5); }).pop();
     const tests = runFacts(state, 0).tests, mile = tests[tests.length - 1];
     if (!half && !mile) return null;
-    const src = half ? { from: "half", date: half.date, week: half.week, sec: half.durationSec, miles: half.distanceMi && half.distanceMi > 12.5 && half.distanceMi < 14 ? half.distanceMi : 13.1094 }
-      : { from: "mile", date: mile.date, week: mile.week, sec: mile.sec, miles: 1 };
+    const src = half ? { from: "half", date: half.date, week: half.week, sec: cooled(half.durationSec, half.heat), ran: half.durationSec, hot: half.heat || null, miles: half.distanceMi && half.distanceMi > 12.5 && half.distanceMi < 14 ? half.distanceMi : 13.1094 }
+      : { from: "mile", date: mile.date, week: mile.week, sec: mile.sec, ran: mile.ran, hot: mile.hot, miles: 1 };
     const slow = half ? 1.15 : 1.10;
     src.races = RACES.map(function (r) {
       const out = { name: r[0], miles: r[1], sec: Math.round(src.sec * Math.pow(r[1] / src.miles, 1.06)) };
@@ -818,23 +1181,30 @@
     return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
   }
 
+  /** A saved exercise left part-way: every set done met its goal, but not all its sets were done (a workout finished
+      early). It counts as short for the goal (the goal repeats), but did not fall short. */
+  function partDone(it) {
+    return !!it && it.result === "short" && !!it.planned && it.sets.length > 0 && it.sets.length < it.planned &&
+      it.sets.every(function (v) { return v >= it.goal; });
+  }
   function weekSummary(state, w) {
     let done = 0, total = 0;
     const first = (w - 1) * 7;
     for (let i = first; i < first + 6; i++) { total++; if (isComplete(state, i)) done++; }
-    const runs = state.runs.filter(function (r) { return r.week === w; });
+    const runs = state.runs.filter(function (r) { return r.week === w && samePlan(state, r); });
     const miles = runs.reduce(function (t, r) { return t + (r.distanceMi || 0); }, 0);
     const longest = runs.reduce(function (t, r) { return Math.max(t, r.distanceMi || 0); }, 0);
-    let shorts = 0;
+    let shorts = 0, gym = 0;
     const felt = [];   // "How hard was it?", 1 to 10, where the person answered it
     state.history.forEach(function (h) {
-      if (h.idx == null || Math.floor(h.idx / 7) + 1 !== w) return;
-      h.items.forEach(function (it) { if (it.result === "short") shorts++; });
+      if (h.idx == null || Math.floor(h.idx / 7) + 1 !== w || !samePlan(state, h)) return;
+      h.items.forEach(function (it) { if (it.result === "short" && !partDone(it)) shorts++; });
       if (h.effort) felt.push(h.effort);
+      if (h.mode === "gym") gym++;
     });
     runs.forEach(function (r) { if (r.effort) felt.push(r.effort); });
     const effort = felt.length ? Math.round(felt.reduce(function (t, v) { return t + v; }, 0) / felt.length * 10) / 10 : null;
-    return { w: w, done: done, total: total, miles: miles, longest: longest, shorts: shorts, planned: WB.weeks[w - 1].miles, effort: effort, rated: felt.length };
+    return { w: w, done: done, total: total, miles: miles, longest: longest, shorts: shorts, planned: WB.weeks[w - 1].miles, effort: effort, rated: felt.length, gym: gym };
   }
 
   // ------------------------------------------------------------ training load
@@ -903,16 +1273,16 @@
   function weekBests(state, w) {
     const weekOf = function (idx) { return Math.floor(idx / 7) + 1; }, before = {}, inWeek = {}, out = [];
     state.history.forEach(function (h) {
-      if (h.idx == null) return;
+      if (h.idx == null || !samePlan(state, h)) return;
       const hw = weekOf(h.idx);
       h.items.forEach(function (it) {
-        const top = (it.sets || []).reduce(function (m, v) { return Math.max(m, v || 0); }, 0);
-        if (!top) return;
-        if (hw < w) before[it.key] = Math.max(before[it.key] || 0, top);
-        else if (hw === w && (!inWeek[it.key] || top > inWeek[it.key].v)) inWeek[it.key] = { v: top, name: it.name, unit: it.unit };
+        const b = bestSet(it);
+        if (!b) return;
+        if (hw < w) before[it.key] = Math.max(before[it.key] || 0, b.score);
+        else if (hw === w && (!inWeek[it.key] || b.score > inWeek[it.key].v)) inWeek[it.key] = { v: b.score, name: it.name, text: b.text };
       });
     });
-    Object.keys(inWeek).forEach(function (k) { if (before[k] != null && inWeek[k].v > before[k]) out.push({ name: inWeek[k].name, text: fmtDose(inWeek[k].v, inWeek[k].unit) }); });
+    Object.keys(inWeek).forEach(function (k) { if (before[k] != null && inWeek[k].v > before[k]) out.push({ name: inWeek[k].name, text: inWeek[k].text }); });
     const runsIn = state.runs.filter(function (r) { return r.week === w; }), runsBefore = state.runs.filter(function (r) { return r.week && r.week < w; });
     const longest = function (rs) { return rs.reduce(function (m, r) { return Math.max(m, r.distanceMi || 0); }, 0); };
     const mile = function (rs) { return rs.reduce(function (m, r) { return r.test && r.durationSec ? Math.min(m, r.durationSec) : m; }, Infinity); };
@@ -927,6 +1297,22 @@
 
   function fmtDose(n, unit) {
     return { reps: n + " reps", side: n + " / side", sec: n + " s", sec_side: n + " s / side" }[unit] || String(n);
+  }
+  /** A weight in words: "25 lb" (each hand where a dumbbell is held in each). */
+  function fmtWeight(w, load) { return w == null ? "" : w + " lb" + (load === "db2" ? " each" : ""); }
+  /** The best set of a saved exercise: { n, w, score, text } (with a weight, the heaviest first and then the most at it),
+      or null if no set was done. */
+  function bestSet(it) {
+    const sets = it.sets || [];
+    if (it.gym && it.weight != null) {
+      const ws = it.ws || sets.map(function () { return it.weight; });
+      let b = null;
+      sets.forEach(function (v, i) { if (v > 0 && ws[i] != null && (!b || ws[i] * 1000 + v > b.score)) b = { n: v, w: ws[i], score: ws[i] * 1000 + v }; });
+      if (b) b.text = fmtDose(b.n, it.unit) + " at " + fmtWeight(b.w, it.load);
+      return b;
+    }
+    const top = sets.reduce(function (m, v) { return Math.max(m, v || 0); }, 0);
+    return top > 0 ? { n: top, w: null, score: top, text: fmtDose(top, it.unit) } : null;
   }
 
   // ------------------------------------------------------------ the run timer: the day's run as timed steps
@@ -1053,9 +1439,9 @@
   // only that it is time, and the app says what is next. Times are floating (the phone's own clock, wherever it is).
   // Each kind keeps the same UID, so a file made again can replace the old one where the Calendar matches them.
   const REMINDERS = {
-    train: { days: "MO,TU,WE,TH,FR,SA", title: "Training", text: "Time for today's training. Open the app for today's workout or run; a missed one waits for you there." },
+    train: { days: "plan", title: "Training", text: "Time for today's training. Open the app for today's workout or run; a missed one waits for you there." },
     snack: { days: null, title: "Posture snack (2 min)", text: "Chin tucks, the doorway chest stretch and wall angels. It is on Today in the app.", minutes: 5 },
-    review: { days: "SU", title: "Weekly review and backup", text: "The week's review is on Today. Then back up your records (Settings, Back up records): they are only on your phone.", minutes: 10 },
+    review: { days: "rest", title: "Weekly review and backup", text: "The week's review is on Today. Then back up your records (Settings, Back up records): they are only on your phone.", minutes: 10 },
   };
   function icsText(s) { return String(s).replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n"); }
   // lines of more than 75 bytes are folded: CRLF and a space, never inside a character
@@ -1084,8 +1470,11 @@
     const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Calisthenics to Marathon//Reminders//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH"];
     const alarm = function (trigger, text) { return ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + icsText(text), "TRIGGER:" + trigger, "END:VALARM"]; };
     const made = [];
+    // the plan's training weekdays and its rest day, as the calendar's two-letter days
+    const first = toDate(WB.start).getDay(), byday = function (ds) { return ds.map(function (d) { return BYDAY[(first + d) % 7]; }).join(","); };
+    const daysOf = { plan: byday([0, 1, 2, 3, 4, 5]), rest: byday([6]) };
     Object.keys(REMINDERS).forEach(function (kind) {
-      const hm = opts[kind], r = REMINDERS[kind];
+      const hm = opts[kind], r = Object.assign({}, REMINDERS[kind], { days: REMINDERS[kind].days ? daysOf[REMINDERS[kind].days] : null });
       if (!hm || !/^([01]\d|2[0-3]):[0-5]\d$/.test(hm)) return;
       // the first day it applies: today if that time is still ahead, else the next; not before the plan starts
       const ahead = now.getHours() * 60 + now.getMinutes() < +hm.slice(0, 2) * 60 + +hm.slice(3);
@@ -1121,13 +1510,17 @@
     sessionLoads: sessionLoads, trainingLoad: trainingLoad, weeklyLoads: weeklyLoads, LOAD_EFFORT: LOAD_EFFORT, backAfterBreak: backAfterBreak, predictRaces: predictRaces, personalRecords: personalRecords, racePlan: racePlan, weekBests: weekBests,
     shoeMiles: shoeMiles, newShoes: newShoes, plannedMiles: plannedMiles, SHOE_LIMIT: SHOE_LIMIT,
     PREP_ITEMS: PREP_ITEMS, WARMUP_S: WARMUP_S, CHANGEOVER: CHANGEOVER, TOTAL_DAYS: TOTAL_DAYS, RACE_IDX: RACE_IDX,
-    toDate: toDate, fromDate: fromDate, addDays: addDays, daysBetween: daysBetween, isSunday: isSunday,
+    GYM: GYM, isGym: isGym, gymOf: gymOf, gymChoices: gymChoices, gymWeight: gymWeight, weightStep: weightStep, gymSet: gymSet, setGym: setGym,
+    fmtWeight: fmtWeight, bestSet: bestSet, changeover: changeover, GYM_CHANGEOVER: GYM_CHANGEOVER,
+    toDate: toDate, fromDate: fromDate, addDays: addDays, daysBetween: daysBetween, isSunday: isSunday, isRestDay: isSunday,
+    setAnchor: setAnchor, planWeekday: planWeekday, samePlan: samePlan, planSetup: planSetup, shiftPlan: shiftPlan, WORKBOOK_START: WORKBOOK_START, runCounts: runCounts,
     newState: newState, planDay: planDay, isTraining: isTraining, isComplete: isComplete, queueHead: queueHead, canStart: canStart,
+    undoLastWorkout: undoLastWorkout, editRun: editRun, deleteRun: deleteRun, setGoal: setGoal, stepOf: stepOf, heatAdjust: heatAdjust, cooled: cooled,
     isLetGo: isLetGo, startFrom: startFrom, planCount: planCount,
     projection: projection, status: status, groupStatus: groupStatus, testsDue: testsDue, recordTest: recordTest, isUnlocked: isUnlocked,
-    goalOf: goalOf, isSec: isSec, pushGuard: pushGuard, reshuffle: reshuffle, swapOptions: swapOptions, setSwap: setSwap, buildWorkout: buildWorkout, setSeconds: setSeconds, secondsPerRep: secondsPerRep,
+    goalOf: goalOf, isSec: isSec, pushGuard: pushGuard, reshuffle: reshuffle, swapOptions: swapOptions, setSwap: setSwap, swapInItem: swapInItem, buildWorkout: buildWorkout, setSeconds: setSeconds, secondsPerRep: secondsPerRep,
     guideSeconds: guideSeconds, restAt: restAt, finishWorkout: finishWorkout, evaluateRun: evaluateRun, completeRun: completeRun,
-    weekSummary: weekSummary, fmtClock: fmtClock, fmtDose: fmtDose, makeRng: makeRng, runKind: runKind, parseGoal: parseGoal, runFacts: runFacts,
+    weekSummary: weekSummary, partDone: partDone, fmtClock: fmtClock, fmtDose: fmtDose, makeRng: makeRng, runKind: runKind, parseGoal: parseGoal, runFacts: runFacts,
     reminderIcs: reminderIcs, REMINDERS: REMINDERS, icsFold: icsFold,
     runSteps: runSteps, timerAt: timerAt, timerNext: timerNext, timerPause: timerPause, timerResume: timerResume, timerProgress: timerProgress,
   };

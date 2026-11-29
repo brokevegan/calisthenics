@@ -764,8 +764,50 @@
 
   // ------------------------------------------------------------ props and floor
   const WOOD = "#dcb78b", WOOD_D = "#b98d60", FLOOR_LINE = "#c3cad6", MAT = "#b9d65b", MAT_D = "#9dbb45", SHADOW = "#1c2b47";
+  // ------------------------------------------------------------ the gym's equipment (tools/gym_figures.py)
+  // A dumbbell, a cable's handle or rope and the cable itself move with the hands that hold them, and a stability ball
+  // rolls with the part of the body on it: they are put where the joints of each moment are (placed). The bench, the
+  // incline bench, the tower and the bar stand still, as the workbook's furniture does.
+  const STEEL = "#97a1b0", STEEL_D = "#6d7787", PAD = "#30353e", PAD_D = "#17191e", IRON = "#3a404b", IRON_D = "#20242b", CHROME = "#c3cad4",
+    BALL_C = "#7aa4dc", BALL_D = "#4f7dbd", CABLE = "#2a2e35";
+  function isHeld(p) { return p.k === "db" || p.k === "handle" || p.k === "rope" || (p.k === "tower" && !!p.hand) || (p.k === "ball" && !!p.follow); }
+  function handPoint(j, hand) { return hand === "W" ? lerpP(j.W1, j.W2, 0.5) : hand === "A" ? lerpP(j.A1, j.A2, 0.5) : j[hand] || j.W1; }
+  function gripOf(j, hand, kind, bar, dx, dy) {
+    const at = handPoint(j, hand), i = hand === "W2" ? 2 : 1, fore = ang(j["E" + i], j["W" + i]);
+    const b = bar == null ? null : bar === "across" ? fore + 90 : bar === "along" ? fore : +bar;
+    return { k: kind, x: at[0] + (dx || 0), y: at[1] + (dy || 0), bar: b, fore: fore, placed: true };
+  }
+  /** The props of a moment, the held ones put where its joints are: { back: drawn behind the body, front: in front of
+      it (what the near hand holds), still: the furniture alone, for the body's own drawing }. */
+  function placed(props, j) {
+    const out = { back: [], front: [], still: [] };
+    (props || []).forEach(function (p) {
+      if (p.k === "db" || p.k === "handle" || p.k === "rope") (p.hand === "W2" ? out.back : out.front).push(gripOf(j, p.hand, p.k, p.bar, p.dx, p.dy));
+      else if (p.k === "tower" && p.hand) {
+        const at = handPoint(j, p.hand);
+        out.back.push(Object.assign({}, p, { hx: at[0], hy: at[1], placed: true }));
+        if (p.grip) out.front.push(gripOf(j, p.hand, p.grip, p.grip === "rope" ? "along" : "across"));
+        out.still.push(Object.assign({}, p, { hand: null }));
+      }
+      else if (p.k === "ball" && p.follow) out.back.push(Object.assign({}, p, { x: j[p.follow[0]][0] + p.follow[1], y: p.r, placed: true }));
+      else { out.back.push(p); out.still.push(p); }
+    });
+    return out;
+  }
+  /** An incline bench's corners: the seat, the back pad's hinge and top. */
+  function inclineGeom(p) {
+    const hx = p.side === "left" ? p.x0 : p.x1, d = p.side === "left" ? -1 : 1, a = p.ang * RAD, g = p.gap || 0;
+    return { hinge: [hx, p.h], top: [hx + d * Math.cos(a) * (g + p.len), p.h + Math.sin(a) * (g + p.len)], start: [hx + d * Math.cos(a) * g, p.h + Math.sin(a) * g], d: d, a: a };
+  }
   function propPoints(p) {
     switch (p.k) {
+      case "db": return [[p.x - 0.06, p.y - 0.06], [p.x + 0.06, p.y + 0.06]];
+      case "handle": case "rope": return [[p.x - 0.03, p.y - 0.06], [p.x + 0.03, p.y + 0.03]];
+      case "tower": return [[p.x - 0.035, 0], [p.x + 0.035, 1.22]].concat(p.hx != null ? [[p.hx, p.hy]] : []);
+      case "ball": return p.x == null ? [] : [[p.x - p.r, 0], [p.x + p.r, 2 * p.r]];
+      case "bar": return [[p.x - 0.36, p.y - 0.02], [p.x + 0.03, p.y + 0.07], [p.x - 0.36, 0]];
+      case "incline": { const g = inclineGeom(p); return [[p.x0, p.h], [p.x1, p.h], g.top, [p.x0, 0], [p.x1, 0]]; }
+      case "boxer": return [[p.x - 0.08, 0], [p.x + 0.12, 1.02]];
       case "chair": return [[p.x0, p.y], [p.x1, p.y]].concat(p.back ? [[p.back === "left" ? p.x0 : p.x1, p.y + 0.24]] : []);
       case "table": return [[p.x0, p.y + 0.03], [p.x1, p.y + 0.03]];
       case "wall": return [[p.x, p.h], [p.x + p.side * 0.05, 0]];
@@ -777,7 +819,70 @@
     return [];
   }
   function rect(x0, y0, x1, y1) { return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]; }
+  /** A box `len` long and `w` across, along direction a (degrees) from its middle c. */
+  function bar2(c, a, len, w) {
+    const u = [Math.cos(a * RAD) * len / 2, Math.sin(a * RAD) * len / 2], v = [-Math.sin(a * RAD) * w / 2, Math.cos(a * RAD) * w / 2];
+    return [[c[0] - u[0] - v[0], c[1] - u[1] - v[1]], [c[0] + u[0] - v[0], c[1] + u[1] - v[1]], [c[0] + u[0] + v[0], c[1] + u[1] + v[1]], [c[0] - u[0] + v[0], c[1] - u[1] + v[1]]];
+  }
+  function gymOps(p, ops) {
+    switch (p.k) {
+      case "db": {
+        // a hex dumbbell: seen end-on a plate, else its handle with a plate at each end
+        if (p.bar == null) { ops.push({ d: pathOf([disc([p.x, p.y], 0.034, 6)]), fill: IRON, stroke: IRON_D, sw: 0.005, po: 1 }); ops.push({ d: pathOf([disc([p.x, p.y], 0.009, 10)]), fill: CHROME }); break; }
+        const u = [Math.cos(p.bar * RAD), Math.sin(p.bar * RAD)];
+        ops.push({ d: pathOf([bar2([p.x, p.y], p.bar, 0.11, 0.016)]), fill: CHROME, stroke: STEEL_D, sw: 0.003, po: 1 });
+        [-1, 1].forEach(function (sg) { ops.push({ d: pathOf([bar2([p.x + u[0] * 0.062 * sg, p.y + u[1] * 0.062 * sg], p.bar, 0.034, 0.066)]), fill: IRON, stroke: IRON_D, sw: 0.004, po: 1 }); });
+        break;
+      }
+      case "handle": ops.push({ d: pathOf([bar2([p.x, p.y], p.bar == null ? p.fore + 90 : p.bar, 0.07, 0.018)]), fill: "#3d434e", stroke: IRON_D, sw: 0.003, po: 1 }); break;
+      case "rope": {
+        const a = (p.bar == null ? p.fore : p.bar) * RAD, c = [p.x, p.y];
+        [[0.015, 1], [-0.015, 1]].forEach(function (o) { ops.push({ d: lineOf([[c[0] - Math.sin(a) * o[0], c[1] + Math.cos(a) * o[0]], [c[0] + Math.cos(a) * 0.06 - Math.sin(a) * o[0], c[1] + Math.sin(a) * 0.06 + Math.cos(a) * o[0]]]), stroke: "#2f3a4d", sw: 0.014, cap: 1 }); });
+        break;
+      }
+      case "tower": {
+        // the cable tower's upright, its pulley, and the cable from the pulley to the hand
+        const px = p.x + (p.side || 1) * 0.03;
+        ops.push({ d: pathOf([roundRect(p.x - 0.03, 0, p.x + 0.03, 1.22, 0.008)]), fill: STEEL, stroke: STEEL_D, sw: 0.004, po: 1 });
+        ops.push({ d: pathOf([rect(p.x - 0.07, 0, p.x + 0.07, 0.025)]), fill: STEEL_D });
+        if (p.hx != null) ops.push({ d: lineOf([[px, p.py], [p.hx, p.hy]]), stroke: CABLE, sw: 0.006, cap: 1 });
+        ops.push({ d: pathOf([disc([px, p.py], 0.026, 14)]), fill: IRON, stroke: IRON_D, sw: 0.004, po: 1 });
+        ops.push({ d: pathOf([disc([px, p.py], 0.008, 8)]), fill: CHROME });
+        break;
+      }
+      case "ball":
+        ops.push({ d: pathOf([disc([p.x, p.y], p.r, 36)]), fill: BALL_C, stroke: BALL_D, sw: 0.005, po: 1 });
+        ops.push({ d: pathOf([ellipse([p.x, p.y], 0, p.r * 0.98, p.r * 0.32, 24)]), stroke: BALL_D, sw: 0.003 });
+        break;
+      case "bar":
+        // on top of the tower: its beam out over the person, the bar across the end of it (seen end-on)
+        ops.push({ d: pathOf([roundRect(p.x - 0.39, 0, p.x - 0.33, p.y + 0.07, 0.008)]), fill: STEEL, stroke: STEEL_D, sw: 0.004, po: 1 });
+        ops.push({ d: pathOf([roundRect(p.x - 0.39, p.y + 0.03, p.x + 0.02, p.y + 0.07, 0.008)]), fill: STEEL, stroke: STEEL_D, sw: 0.004, po: 1 });
+        ops.push({ d: pathOf([disc([p.x, p.y], 0.017, 16)]), fill: CHROME, stroke: STEEL_D, sw: 0.004, po: 1 });
+        break;
+      case "boxer":
+        // the boxing trainer: a stand on its base, its head and screen on top, red pads facing the person
+        ops.push({ d: pathOf([rect(p.x - 0.09, 0, p.x + 0.13, 0.022)]), fill: IRON_D });
+        ops.push({ d: pathOf([roundRect(p.x, 0.02, p.x + 0.06, 0.94, 0.01)]), fill: IRON, stroke: IRON_D, sw: 0.004, po: 1 });
+        ops.push({ d: pathOf([roundRect(p.x - 0.02, 0.9, p.x + 0.09, 1.02, 0.016)]), fill: IRON, stroke: IRON_D, sw: 0.004, po: 1 });
+        ops.push({ d: pathOf([roundRect(p.x - 0.012, 0.93, p.x + 0.004, 0.99, 0.004)]), fill: "#6fb4e8" });
+        [0.78, 0.66, 0.54].forEach(function (y) { ops.push({ d: pathOf([roundRect(p.x - 0.06, y - 0.045, p.x + 0.008, y + 0.045, 0.02)]), fill: "#d9534f", stroke: "#a93734", sw: 0.004, po: 1 }); });
+        break;
+      case "incline": {
+        // the seat on its legs, and the back pad raised from the seat's end on a strut: its top is the surface lain on
+        const g = inclineGeom(p), th = g.d < 0 ? 180 - p.ang : p.ang, n = [g.d < 0 ? Math.sin(g.a) : -Math.sin(g.a), Math.cos(g.a)];
+        const mid = [(g.start[0] + g.top[0]) / 2 - n[0] * 0.015, (g.start[1] + g.top[1]) / 2 - n[1] * 0.015];
+        ops.push({ d: lineOf([[p.x0 + 0.03, p.h - 0.03], [p.x0 + 0.03, 0.009]]) + lineOf([[p.x1 - 0.03, p.h - 0.03], [p.x1 - 0.03, 0.009]]) +
+          lineOf([[mid[0], mid[1] - 0.01], [g.hinge[0] + g.d * 0.02, 0.009]]), stroke: STEEL_D, sw: 0.02, cap: 1 });
+        ops.push({ d: pathOf([roundRect(p.x0, p.h - 0.03, p.x1, p.h, 0.012)]), fill: PAD, stroke: PAD_D, sw: 0.005, po: 1 });
+        ops.push({ d: pathOf([bar2(mid, th, p.len, 0.03)]), fill: PAD, stroke: PAD_D, sw: 0.005, po: 1 });
+        break;
+      }
+    }
+    return ops;
+  }
   function propOps(p, ops) {
+    if (/^(db|handle|rope|tower|ball|bar|incline|boxer)$/.test(p.k)) return gymOps(p, ops);
     switch (p.k) {
       case "chair": {
         const legs = [[[p.x0 + 0.015, p.y - 0.02], [p.x0 + 0.015, 0.008]], [[p.x1 - 0.015, p.y - 0.02], [p.x1 - 0.015, 0.008]]];
@@ -795,8 +900,8 @@
         ops.push({ d: lineOf([[p.x, 0], [p.x, p.h]]), stroke: "#a9b2c1", sw: 0.006 });
         break;
       case "block":
-        if (p.gap) ops.push({ d: lineOf([[p.x0 + 0.02, p.gap], [p.x0 + 0.02, 0.009]]) + lineOf([[p.x1 - 0.02, p.gap], [p.x1 - 0.02, 0.009]]), stroke: WOOD_D, sw: 0.022, cap: 1 });
-        ops.push({ d: pathOf([roundRect(p.x0, p.gap || 0, p.x1, p.h, 0.012)]), fill: WOOD, stroke: WOOD_D, sw: 0.006, po: 1 });
+        if (p.gap) ops.push({ d: lineOf([[p.x0 + 0.02, p.gap], [p.x0 + 0.02, 0.009]]) + lineOf([[p.x1 - 0.02, p.gap], [p.x1 - 0.02, 0.009]]), stroke: p.gym ? STEEL_D : WOOD_D, sw: 0.022, cap: 1 });
+        ops.push({ d: pathOf([roundRect(p.x0, p.gap || 0, p.x1, p.h, 0.012)]), fill: p.gym ? PAD : WOOD, stroke: p.gym ? PAD_D : WOOD_D, sw: 0.006, po: 1 });
         break;
       case "counter": {
         // a kitchen counter seen from its end: the cabinet stands back under the worktop, which overhangs towards the room
@@ -915,15 +1020,16 @@
     const e = EX[key];
     if (!e) return "";
     o = o || {};
-    const f = framesOf(key)[fi || 0], j = solve(f, e.view), pts = [[0, 0]], body = [], ops = [];
-    f.props.forEach(function (p) { propPoints(p).forEach(function (q) { pts.push(q); }); });
-    bodyOps(j, f, e.view, body, pts, optFor(key, o.look, f.props));
-    const mat = o.plain ? null : matFor(e, [j], f.props, key);
+    const f = framesOf(key)[fi || 0], j = solve(f, e.view), pts = [[0, 0]], body = [], ops = [], pl = placed(f.props, j), front = [];
+    pl.back.concat(pl.front).forEach(function (p) { propPoints(p).forEach(function (q) { pts.push(q); }); });
+    bodyOps(j, f, e.view, body, pts, optFor(key, o.look, pl.still));
+    const mat = o.plain ? null : matFor(e, [j], pl.still, key);
     matPoints(e, mat).forEach(function (q) { pts.push(q); });
     const b = boxOf(pts, e);
     if (!o.plain) { floorOps(e, b[0], b[2], mat, ops); if (e.ground && !(mat && mat.length === 4)) ops.push(shadowOp(j)); }
-    f.props.forEach(function (p) { propOps(p, ops); });
-    return svgOpen(b) + opsSvg(ops.concat(body)) + "</svg>";
+    pl.back.forEach(function (p) { propOps(p, ops); });
+    pl.front.forEach(function (p) { propOps(p, front); });
+    return svgOpen(b) + opsSvg(ops.concat(body, front)) + "</svg>";
   }
 
   // ------------------------------------------------------------ motion between poses
@@ -998,6 +1104,15 @@
       case "counter": return [[p.x0, p.y - 0.034, p.x1, p.y], [p.x0 + p.over, 0, p.x1, p.y - 0.034]];      // the worktop, and the cabinet under it
       case "towel": return [[p.x - p.w / 2, 0, p.x + p.w / 2, 0.018]];
       case "door": return [[p.x - 0.03, 0, p.x + 0.03, 1.05]];
+      case "tower": return p.x == null ? [] : [[p.x - 0.03, 0, p.x + 0.03, 1.22]];
+      case "bar": return [[p.x - 0.02, p.y - 0.02, p.x + 0.02, p.y + 0.02]];
+      case "boxer": return [[p.x - 0.06, 0, p.x + 0.06, 1.02]];
+      case "incline": {
+        // the seat, and the back pad as a few boxes along its slope
+        const g = inclineGeom(p), out = [[p.x0, p.h - 0.03, p.x1, p.h]];
+        for (let k = 0; k < 4; k++) { const u = (k + 0.5) / 4, q = [g.start[0] + (g.top[0] - g.start[0]) * u, g.start[1] + (g.top[1] - g.start[1]) * u]; out.push([q[0] - 0.04, q[1] - 0.03, q[0] + 0.04, q[1] + 0.005]); }
+        return out;
+      }
     }
     return [];
   }
@@ -1191,6 +1306,15 @@
     // the back slides up the wall by a finger's width.
     toe_raise: { fix: { 0: { l1: [-75, -75, 0], l2: [-75, -75, 0] }, 1: { l1: [-78.4, -78.4, 30], l2: [-78.4, -78.4, 30] } } },
   };
+  // the gym's exercises (tools/gym_figures.py): the rollout goes out over the ball and back without a stop half way;
+  // hands that hold a dumbbell, a cable's handle or rope, or the bar are closed
+  MOTION.g_ball_rollout = { hold: 0.04 };
+  // boxing rounds: guard, jab, guard, cross, briskly
+  MOTION.g_boxing = { seq: [0, 1, 0, 2], hold: 0.08, pace: 1.1, fist: true };
+  Object.keys(EX).forEach(function (k) {
+    if (!/^g_/.test(k) || (MOTION[k] && MOTION[k].fist != null)) return;
+    if (EX[k].frames.some(function (f) { return f.props.some(function (p) { return /^(db|handle|rope|bar|boxer)$/.test(p.k) || (p.k === "tower" && p.hand); }); })) MOTION[k] = Object.assign({ fist: true }, MOTION[k] || {});
+  });
   function motion(key) {
     const e = EX[key], m = MOTION[key] || {};
     if (e.frames.length === 1) return { still: 0 };
@@ -1367,7 +1491,7 @@
     tracks[key] = t;
     return t;
   }
-  function fixed(p) { return p.k !== "towel"; }
+  function fixed(p) { return p.k !== "towel" && !isHeld(p); }
   /** A workbook pose with some angles changed, lowered or raised so `ground` sits as it does in the first pose. */
   function refit(f, fix, e) {
     const g = Object.assign({}, f, fix, { root: f.root.slice() });
@@ -1652,6 +1776,8 @@
     nordic: { type: "standing", block: { gap: 0.135, h: 0.33 } }, calf_raise: { edge: true }, sl_calf_raise: { edge: true },
     // the top leg lies on a bench; the bottom leg is under it, so the bench is a board on legs, not a box
     copenhagen: { block: { slab: 0.045 } }, copenhagen_long: { block: { slab: 0.045 } },
+    // the gym's: heels up on a stability ball, not on the floor
+    g_ball_curl: { asIs: true },
   };
   Object.keys(GROUND).forEach(function (k) { if (GROUND[k].type === "plane" && EX[k]) EX[k].plane = true; });
   const NATURAL = { W1: 1, W2: 1, A1: -1, A2: -1 };   // seen from the side, an elbow folds the forearm forwards and a knee the shin back
@@ -1719,7 +1845,7 @@
           if (p.back === "left") { q.x1 = edge; q.x0 = edge - d; } else { q.x0 = edge; q.x1 = edge + d; }
         }
       }
-      else if (p.k === "table" || p.k === "block" || p.k === "counter") { if (x[0] != null) q.x0 = x[0]; if (x[1] != null) q.x1 = x[1]; }
+      else if (p.k === "table" || p.k === "block" || p.k === "counter" || p.k === "incline") { if (x[0] != null) q.x0 = x[0]; if (x[1] != null) q.x1 = x[1]; }
       else if (x[0] != null) q.x = x[0];
       return q;
     });
@@ -1737,6 +1863,8 @@
   function settle(f0, view, spec) {
     const f = copyOf(f0), side = view === "side", g0 = f0.g, hover = spec.hover;
     const props = f.props = f0.props.map(function (p) { return Object.assign({}, p); });
+    // posed exactly where it is (the gym's moves on a ball, whose feet or hips are on it, not on the floor)
+    if (spec.asIs) { if (side) pointToes(f); return f; }
     // in the air on purpose (a jump, the flight of a stride): nothing to set down
     if (g0 && /[TA]/.test(g0[0]) && g0[1] >= 0.03 && !props.some(function (p) { return p.k === "block" || p.k === "chair"; })) {
       if (side) pointToes(f);
@@ -2208,7 +2336,11 @@
     t.stops.forEach(function (s) { samples.push({ f: s.fit || s.f, j: s.j }); });
     samples.forEach(function (s) { bodyOps(s.j, s.f, e.view, [], pts); });
     (t.m.swap ? t.stops : [t.stops[t.m.base || 0] || t.stops[0]]).forEach(function (s) {
-      s.props.forEach(function (p) { propPoints(p).forEach(function (q) { pts.push(q); }); });
+      s.props.forEach(function (p) { if (!isHeld(p)) propPoints(p).forEach(function (q) { pts.push(q); }); });
+    });
+    if (t.props && t.props.some(isHeld)) samples.forEach(function (s) {
+      const pl = placed(t.props, s.j);
+      pl.back.concat(pl.front).forEach(function (p) { if (p.placed) propPoints(p).forEach(function (q) { pts.push(q); }); });
     });
     t.mat = matFor(e, e.ground ? samples.map(function (s) { return s.j; }) : [t.stops[0].j], t.props, t.key);
     matPoints(e, t.mat).forEach(function (q) { pts.push(q); });
@@ -2255,17 +2387,18 @@
   }
   /** Paint list for one moment of a track: floor, mat, shadow, props, then the figure. */
   function sceneOps(t, s, look) {
-    const ops = [], e = t.e, props = s.props || t.props;
+    const ops = [], e = t.e, props = s.props || t.props, pl = placed(props, s.j);
     floorOps(e, t.view[0], t.view[2], t.mat, ops);
     if (t.cyc && t.cyc.v) ops.push(groundMarks(t, s.k || 0));
     if (e.ground && !(t.mat && t.mat.length === 4)) ops.push(shadowOp(s.j));
-    props.forEach(function (p) {
+    pl.back.forEach(function (p) {
       if (p.k === "towel") p = Object.assign({}, p, { x: (s.j.T1[0] + s.j.T2[0]) / 2 });
       propOps(p, ops);
     });
-    const o = optFor(t.key, look, props);
+    const o = optFor(t.key, look, pl.still);
     o.eye = s.eye;
     bodyOps(s.j, s.f, e.view, ops, null, o);
+    pl.front.forEach(function (p) { propOps(p, ops); });
     return ops;
   }
   function chipSize(b) { return Math.max(0.06, Math.min(0.12, (b[3] - b[1]) * 0.085)); }
@@ -2296,17 +2429,19 @@
       const f = s ? Object.assign({}, s.fit || s.f, { props: t.props, arrows: arrows }) : f0;
       const j = s ? s.j : solve(f, e.view), pts = [[0, 0]];
       bodyOps(j, f, e.view, [], pts);
-      f.props.forEach(function (p) { propPoints(p).forEach(function (q) { pts.push(q); }); });
+      const pl = placed(f.props, j);
+      pl.back.concat(pl.front).forEach(function (p) { propPoints(p).forEach(function (q) { pts.push(q); }); });
       if (t.mat && t.mat.length === 4 && e.ground) pts.push([j.H[0], t.mat[1] - 0.01], [j.H[0], t.mat[3]]);      // a mat drawn as a surface is part of the picture
       return { j: j, f: f, b: boxOf(pts, e) }; });
     const top = Math.max.apply(null, boxes.map(function (q) { return q.b[3]; })) + 0.1, low = Math.min.apply(null, boxes.map(function (q) { return q.b[1]; })), gap = 0.08;
     boxes.forEach(function (q, i) {
-      const dx = x - q.b[0], ops = [], jj = shifted(q.j, dx), props = q.f.props.map(function (p) { return shiftProp(p, dx); });
+      const dx = x - q.b[0], ops = [], jj = shifted(q.j, dx), props = q.f.props.map(function (p) { return shiftProp(p, dx); }), pl = placed(props, jj);
       const plane = t.mat && t.mat.length === 4;
       floorOps(e, x, x + q.b[2] - q.b[0], plane ? [x + 0.01, t.mat[1], x + q.b[2] - q.b[0] - 0.01, t.mat[3]] : null, ops);
       if (e.ground && !plane) ops.push(shadowOp(jj));
-      props.forEach(function (p) { propOps(p, ops); });
-      bodyOps(jj, q.f, e.view, ops, null, optFor(key, look, props));
+      pl.back.forEach(function (p) { propOps(p, ops); });
+      bodyOps(jj, q.f, e.view, ops, null, optFor(key, look, pl.still));
+      pl.front.forEach(function (p) { propOps(p, ops); });
       (q.f.arrows || []).forEach(function (ar) { arrowOps(ar.map(function (pt) { return [pt[0] + dx, pt[1]]; }), ops); });
       body += opsSvg(ops);
       const lab = e.labels ? e.labels[i] : e.frames.length > 1 ? String(i + 1) : "";
@@ -2460,7 +2595,7 @@
       bones.forEach(function (b) {
         // a lower leg or an arm that points towards or away from the viewer is drawn short
         const i = b[0].charAt(1), shown = b[2] === "th" ? legScale(s.f, i)[0] : b[2] === "sh" ? legScale(s.f, i)[1] : b[2] === "ua" ? armScale(s.f, i)[0] : armScale(s.f, i)[1];
-        out.length = Math.max(out.length, Math.abs(dist(j[b[0]], j[b[1]]) - SEG[b[2]] * shown));
+        out.length = Math.max(out.length, Math.abs(dist(j[b[0]], j[b[1]]) - SEG[b[2]] * Math.abs(shown)));
       });
       if (floorLine(key)) Object.keys(j).forEach(function (k) { if (R[k.charAt(0)]) out.floor = Math.max(out.floor, -(j[k][1] - R[k.charAt(0)] * 0.5)); });
       if (t.legs.length) {
@@ -2540,12 +2675,16 @@
       const t = track(key), s = at(t, phase), view = t.e.view, props = s.props || t.props, j = s.j, f = s.f;
       const on = standsOn(f, view, props, j), out = { x0: Infinity, x1: -Infinity, grip: false, air: true };
       let trunkDown = false;
-      const walls = props.filter(function (p) { return p.k === "wall" || p.k === "door"; }).map(function (p) { return propRects(p)[0]; });
+      const walls = props.filter(function (p) { return p.k === "wall" || p.k === "door" || (p.k === "tower" && !p.beside); }).map(function (p) { return propRects(p)[0]; });
+      const pads = [];
+      props.forEach(function (p) { if (p.k === "incline") propRects(p).slice(1).forEach(function (r) { pads.push(r); }); });
+      const balls = placed(props, j).back.filter(function (p) { return p.k === "ball"; });
       eachPoint(f, view, props, function (tag, q) {
         const tops = on[tag];
         let top = 0;
         if (tops) for (let k = 0; k < tops.length; k++) if (q[0] > tops[k][0] && q[0] < tops[k][1] && tops[k][2] > top) top = tops[k][2];
-        const leans = walls.some(function (r) { return toRect(q, r) < 0.02; });
+        const leans = walls.some(function (r) { return toRect(q, r) < 0.02; }) || pads.some(function (r) { return toRect(q, r) < 0.02; }) ||
+          balls.some(function (b) { return dist(q, [b.x, b.y]) < b.r + 0.02; });
         if (q[1] - top < 0.012 || leans) {
           out.air = false; if (q[0] < out.x0) out.x0 = q[0]; if (q[0] > out.x1) out.x1 = q[0];
           // the trunk is down, or the body lies on its hips (the tops of the thighs, the seat)
@@ -2555,7 +2694,7 @@
       [1, 2].forEach(function (i) {
         const W = j["W" + i];
         props.forEach(function (p) {
-          if ((p.k === "table" || p.k === "door" || p.k === "wall") && propRects(p).some(function (r) { return toRect(W, r) < 0.06; })) {
+          if ((p.k === "table" || p.k === "door" || p.k === "wall" || p.k === "bar") && propRects(p).some(function (r) { return toRect(W, r) < 0.06; })) {
             out.grip = out.grip || p.k !== "wall"; out.air = false;
             if (W[0] < out.x0) out.x0 = W[0]; if (W[0] > out.x1) out.x1 = W[0];
           }
@@ -2579,6 +2718,10 @@
       eachPoint(s.f, view, props, function (tag, q) {
         props.forEach(function (p, n) {
           if (p.k === "towel") return;
+          // an incline bench's back pad is narrower than the body: arms and legs pass either side of it
+          if (p.k === "incline" && !/^(trunk|head|neck)/.test(tag)) return;
+          if (p.beside) return;      // (a cable tower beside the person, seen behind them)
+          if ((p.k === "tower" || p.k === "boxer") && /^(arm|fore)/.test(tag)) return;      // a hand may hold the tower's post, or punch a pad
           propRects(p).forEach(function (r, m) {
             // a wall is solid on the far side of its face; a body that leans on it touches the face
             if (p.k === "wall") r = p.side > 0 ? [p.x + 0.004, 0, p.x + 0.2, p.h] : [p.x - 0.2, 0, p.x - 0.004, p.h];

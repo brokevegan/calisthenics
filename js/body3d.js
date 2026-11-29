@@ -78,7 +78,7 @@
       // given back by the browser (webglcontextrestored), or else made anew once the app is in view
       setTimeout(function () { if (lost && document.visibilityState === "visible") rebuild(); }, 2000);
     });
-    c.addEventListener("webglcontextrestored", function () { if (!lost) return; lost = false; shownSig = ""; F.refresh(document); });
+    c.addEventListener("webglcontextrestored", function () { if (!lost) return; lost = false; shownSig = ""; heldShape = ""; F.refresh(document); });
   }
   /** A new 3D surface for the same person, when the old one was taken away and not given back. The person, the props
       and the moments already worked out are kept; the new surface takes them on as it draws them. */
@@ -88,7 +88,7 @@
     try { old.renderer.dispose(); } catch (err) { /* the old surface is gone anyway */ }
     makeStage();
     if (body) stage.scene.add(body.root);
-    lost = false; shownSig = "";
+    lost = false; shownSig = ""; heldShape = ""; heldGroup = null;
     F.refresh(document);
   }
   document.addEventListener("visibilitychange", function () {
@@ -129,7 +129,7 @@
       if (quality >= 2) body.lighter(true);
       F.addBody(asked, b.settings());
       stage.scene.add(b.root);
-      shownSig = "";
+      shownSig = ""; heldShape = "";
       loading = null;
       F.refresh(document);
       return true;
@@ -241,18 +241,30 @@
     return c.slices[u];
   }
   function settledAt(c, key, phase) { return F3.blendFix(function (u) { return slice(c, key, u); }, phase, SLICES); }
-  /** Put the props of a moment in the scene (the same ones are kept from frame to frame). */
+  /** Put the props of a moment in the scene (the same ones are kept from frame to frame). What moves with the body
+      (a dumbbell in the hands, a cable, a rolling ball: `held`) keeps its meshes and is only moved. */
+  let heldGroup = null, heldShape = "";
   function showThings(things) {
-    const sig = things.map(function (b) { return b.c.concat(b.h).map(function (v) { return Math.round(v * 2000); }).join(",") + ":" + (b.turn || 0).toFixed(3) + ":" + b.colour; }).join("|");
-    if (sig === shownSig) return;
-    shownSig = sig;
-    if (!groups[sig]) {
-      const keys = Object.keys(groups);
-      if (keys.length > 24) keys.slice(0, 8).forEach(function (k) { F3.dropThings(groups[k]); delete groups[k]; });
-      groups[sig] = F3.thingMeshes(things);
+    const still = things.filter(function (b) { return !b.held; }), moving = things.filter(function (b) { return b.held; });
+    const sig = still.map(function (b) { return b.c.concat(b.h).map(function (v) { return Math.round(v * 2000); }).join(",") + ":" + (b.turn || 0).toFixed(3) + ":" + (b.tilt || 0).toFixed(3) + ":" + (b.shape || "") + ":" + b.colour; }).join("|");
+    if (sig !== shownSig) {
+      shownSig = sig;
+      if (!groups[sig]) {
+        const keys = Object.keys(groups);
+        if (keys.length > 24) keys.slice(0, 8).forEach(function (k) { F3.dropThings(groups[k]); delete groups[k]; });
+        groups[sig] = F3.thingMeshes(still);
+      }
+      while (stage.things.children.length) stage.things.remove(stage.things.children[0]);
+      stage.things.add(groups[sig]);
+      if (heldGroup) stage.things.add(heldGroup);
     }
-    while (stage.things.children.length) stage.things.remove(stage.things.children[0]);
-    stage.things.add(groups[sig]);
+    const shape = moving.map(function (b) { return (b.shape || "box") + ":" + (b.r || 0).toFixed(4) + ":" + (b.len || 0).toFixed(3) + ":" + b.h.map(function (v) { return v.toFixed(3); }).join(",") + ":" + b.colour; }).join("|");
+    if (shape !== heldShape) {
+      if (heldGroup) { stage.things.remove(heldGroup); F3.dropThings(heldGroup); }
+      heldGroup = moving.length ? F3.thingMeshes(moving) : null;
+      heldShape = shape;
+      if (heldGroup) stage.things.add(heldGroup);
+    } else if (heldGroup) moving.forEach(function (b, i) { F3.placeThing(heldGroup.children[i], b); });
   }
   /** Pose the body for one moment of an exercise. Returns the name of the moment, if it has one. */
   function place(key, phase) {

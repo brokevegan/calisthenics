@@ -26,7 +26,7 @@
       for (let n = 1; n <= it.sets; n++) {
         steps.push({ t: "set", item: i, set: n, est: E.setSeconds(state, it) });
         const lastSet = n === it.sets, lastItem = i === items.length - 1;
-        if (!(lastSet && lastItem)) steps.push({ t: "rest", min: it.rest[0], max: it.rest[1], kind: lastSet ? "exercise" : "set", est: lastSet ? E.CHANGEOVER : 0 });
+        if (!(lastSet && lastItem)) steps.push({ t: "rest", min: it.rest[0], max: it.rest[1], kind: lastSet ? "exercise" : "set", est: lastSet ? E.changeover(items[i + 1]) : 0 });
       }
     });
     workout.cool.forEach(function (g) {
@@ -34,7 +34,7 @@
     });
     steps.push({ t: "end", est: 0 });
     const s = {
-      kind: opts.kind || "workout", idx: workout.idx, practice: !!opts.practice, title: workout.title, minutes: workout.minutes, feel: opts.feel || null,
+      kind: opts.kind || "workout", idx: workout.idx, practice: !!opts.practice, title: workout.title, minutes: workout.minutes, feel: opts.feel || null, mode: workout.mode || null,
       budgetSec: workout.minutes * 60, items: items, steps: steps, at: -1, startedAt: now, stepStartedAt: now, pausedAt: null, pausedMs: 0,
       totalPausedMs: 0, lastSeenAt: now, restSeconds: 60, running: false, cuePhase: -1, cueSecond: null, testResults: {}, testValue: null, autoPaused: false,
     };
@@ -175,10 +175,14 @@
     }
   }
 
-  function log(s, itemIdx, setNo, actual, ms) {
+  // (a gym exercise's set keeps the weight it was done at: the planned one, or the one the person chose on the set screen)
+  function log(s, itemIdx, setNo, actual, ms, w) {
     const it = s.items[itemIdx];
     it.logs[setNo - 1] = { actual: actual, status: actual > it.goal ? "beat" : actual >= it.goal ? "met" : "short", ms: ms || 0 };
+    if (it.weight != null) it.logs[setNo - 1].w = w != null ? w : it.cur != null ? it.cur : it.weight;
   }
+  /** A gym exercise's weight for its sets still to come (the set screen's - and +). */
+  function setWeight(s, itemIdx, w) { const it = s.items[itemIdx]; if (it && it.weight != null && w > 0) it.cur = w; }
 
   function pause(s, now) { if (s.pausedAt == null) s.pausedAt = now; }
   function resume(s, now) {
@@ -216,7 +220,7 @@
       if (st.t === "set") {
         const it = s.items[st.item];
         const was = it.logs[st.set - 1];
-        log(s, st.item, st.set, actual, was ? was.ms : 0);
+        log(s, st.item, st.set, actual, was ? was.ms : 0, was ? was.w : null);
         return;
       }
     }
@@ -269,6 +273,18 @@
     enter(s, i, now);
   }
   function finishEarly(s, now) { enter(s, s.steps.length - 1, now); }
+  /** An exercise swapped for another of the same job before any set of it is done (it hurts, or the furniture is not
+      there): item i becomes it, its remaining set steps timed for it (estSec a set), and a set of it under way starts
+      again. False if a set of it is already logged. */
+  function swapItem(s, i, it, estSec, now) {
+    const old = s.items[i];
+    if (!old || old.logs.filter(Boolean).length) return false;
+    s.items[i] = Object.assign(it, { logs: [], swappedFrom: old.key });
+    s.steps.forEach(function (x) { if (x.t === "set" && x.item === i) x.est = estSec; });
+    const cur = step(s);
+    if (cur.t === "set" && cur.item === i) enter(s, s.at, now);
+    return true;
+  }
 
   // ---- checkpoint test steps
   function startTestClock(s, now) { s.stepStartedAt = now; s.pausedMs = 0; s.running = true; s.timedDone = false; s.cuePhase = -1; s.cueSecond = null; }
@@ -318,7 +334,7 @@
 
   root.Session = {
     create: create, step: step, view: view, tick: tick, pause: pause, resume: resume, advance: advance, completeRepSet: completeRepSet, stopHold: stopHold,
-    editLast: editLast, lastSet: lastSet, nextWork: nextWork, addRest: addRest, skipStep: skipStep, skipExercise: skipExercise, finishEarly: finishEarly,
+    editLast: editLast, lastSet: lastSet, nextWork: nextWork, setWeight: setWeight, addRest: addRest, skipStep: skipStep, skipExercise: skipExercise, finishEarly: finishEarly, swapItem: swapItem,
     startTestClock: startTestClock, stopTestClock: stopTestClock, recordTestValue: recordTestValue, progress: progress, timeLeft: timeLeft,
     activeSeconds: activeSeconds, summary: summary, elapsedMs: elapsedMs, phasesFor: phasesFor, flexRest: flexRest, hurry: hurry, extend: extend,
   };

@@ -826,6 +826,115 @@
 
   // ------------------------------------------------------------ the things in the picture
   const WOOD = 0xdcb78b, WOOD_D = 0xb98d60, MAT = 0xb9d65b, CABINET = 0xead9be, MAT_HALF = 0.19;
+  // the gym's: steel frames, black padding, iron dumbbells with chrome handles, a blue ball, a dark cable
+  const STEEL3 = 0x9aa4b3, PAD3 = 0x2c3038, IRON3 = 0x3a3f48, CHROME3 = 0xcfd5dd, BALL3 = 0x6f9ddb, CABLE3 = 0x23272d, ROPE3 = 0x2f3a4d;
+  /** Where a hand holds things: the middle of its closed fist, and the way across the palm (thumb to little finger). */
+  function gripOf(body, s) {
+    const name = "hand_" + s, w = body && body.world && body.world[name], bind = body && body.bind && body.bind[name];
+    if (!w || !bind || !body.dir || !body.dir[s]) return null;
+    const rel = w.q.clone().multiply(bind.q.clone().invert());
+    const fingers = body.dir[s].fingers.clone().applyQuaternion(rel).normalize(), palm = body.dir[s].palm.clone().applyQuaternion(rel).normalize();
+    const len = (body.hand && body.hand[s] && body.hand[s].len) || 0.1;
+    return { c: w.p.clone().addScaledVector(fingers, len * 0.42).addScaledVector(palm, -0.022), across: new T.Vector3().crossVectors(fingers, palm).normalize() };
+  }
+  /** The gym's equipment (tools/gym_figures.py) as solid things: the incline bench, the cable tower and its cable,
+      the pull-up bar, a stability ball, and what the hands hold (dumbbells, a cable's handle or rope), where the hands
+      are now. Round things and held things are `ghost`: drawn, but not pushed against. */
+  function gymSolids(props, j, L, out, box) {
+    const body = L && L.ctx ? L.ctx.body : null;
+    let held = false;
+    const thing = function (o) { o.h = o.h || [o.r, o.r, o.r]; o.turn = o.turn || 0; o.ghost = true; if (held) o.held = true; out.push(o); return o; };
+    const rod = function (a, b, r, colour, more) {
+      const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], len = Math.hypot(d[0], d[1], d[2]) || 1e-6;
+      return thing(Object.assign({ shape: "rod", c: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], r: r, len: len, axis: [d[0] / len, d[1] / len, d[2] / len],
+        h: [Math.abs(d[0]) / 2 + r, Math.abs(d[1]) / 2 + r, Math.abs(d[2]) / 2 + r], colour: colour }, more || {}));
+    };
+    const V3 = function (v) { return [v.x, v.y, v.z]; };
+    const along = function (c, u, k) { return [c[0] + u[0] * k, c[1] + u[1] * k, c[2] + u[2] * k]; };
+    const dumbbell = function (c, u) {
+      rod(along(c, u, -0.042), along(c, u, 0.042), 0.0085, CHROME3, { metal: 0.8, rough: 0.3 });
+      [-1, 1].forEach(function (sg) { rod(along(c, u, sg * 0.042), along(c, u, sg * 0.074), 0.034, IRON3, { shape: "hex", rough: 0.55 }); });
+    };
+    const grips = body ? { W1: gripOf(body, "r"), W2: gripOf(body, "l") } : {};
+    const both = function () {
+      const a = grips.W1, b = grips.W2;
+      if (!a || !b) return null;
+      return { c: a.c.clone().add(b.c).multiplyScalar(0.5), across: a.across.clone().add(b.across.clone().negate()).normalize() };
+    };
+    const gripFor = function (hand) { return hand === "W" ? both() : grips[hand] || null; };
+    props.forEach(function (p) {
+      held = p.k === "db" || p.k === "ball";
+      switch (p.k) {
+        case "db": {
+          const g = gripFor(p.hand);
+          if (!g) break;
+          let c = V3(g.c), u = V3(g.across);
+          if (p.hand === "W") {
+            // one dumbbell in both hands: upright (or as the drawing has it), the hands under its top end
+            u = p.bar == null ? [0, 0, 1] : [Math.cos(p.bar * Math.PI / 180), Math.sin(p.bar * Math.PI / 180), 0];
+            c = [c[0] + (p.dx || 0), c[1] + (p.dy || 0), c[2]];
+          }
+          dumbbell(c, u);
+          break;
+        }
+        case "tower": {
+          const z = p.beside ? -0.5 : 0, px = p.x + (p.side || 1) * 0.035;
+          box(p.x - 0.035, 0, z - 0.035, p.x + 0.035, 1.22, z + 0.035, STEEL3, { metal: 0.6, rough: 0.4, frame: !p.beside });
+          box(p.x - 0.1, 0, z - 0.1, p.x + 0.1, 0.02, z + 0.1, STEEL3, { metal: 0.6, rough: 0.4 });
+          rod([px, p.py, z - 0.012], [px, p.py, z + 0.012], 0.028, IRON3);
+          if (!p.hand) break;
+          const g = gripFor(p.hand);
+          if (!g) break;
+          held = true;
+          const at = V3(g.c), u = V3(g.across);
+          if (p.grip === "rope" && grips.W1 && grips.W2) {
+            // the rope: its two ends in the hands, joined where the cable is clipped on just past them
+            const mid = along(at, [px - at[0], p.py - at[1], z - at[2]].map(function (v, n, a) { const l = Math.hypot(a[0], a[1], a[2]) || 1; return v / l; }), 0.06);
+            [grips.W1, grips.W2].forEach(function (h) { rod(V3(h.c), mid, 0.011, ROPE3); });
+            rod(mid, [px, p.py, z], 0.0045, CABLE3);
+          } else {
+            rod(along(at, u, -0.055), along(at, u, 0.055), 0.011, IRON3);
+            rod(at, [px, p.py, z], 0.0045, CABLE3);
+          }
+          break;
+        }
+        case "ball": {
+          const x = j && j[p.follow[0]] ? j[p.follow[0]][0] + p.follow[1] : 0;
+          thing({ shape: "sphere", c: [x, p.r, 0], r: p.r, colour: BALL3, rough: 0.5 });
+          break;
+        }
+        case "bar": {
+          rod([p.x, p.y, -0.46], [p.x, p.y, 0.46], 0.016, CHROME3, { metal: 0.8, rough: 0.3 });
+          [-0.49, 0.49].forEach(function (z) {
+            box(p.x - 0.4, 0, z - 0.035, p.x - 0.33, p.y + 0.08, z + 0.035, STEEL3, { metal: 0.6, rough: 0.4 });
+            box(p.x - 0.4, p.y + 0.03, z - 0.03, p.x + 0.03, p.y + 0.08, z + 0.03, STEEL3, { metal: 0.6, rough: 0.4 });
+          });
+          break;
+        }
+        case "boxer": {
+          // the boxing trainer: base, stand, head with its screen, red pads facing the person
+          box(p.x - 0.1, 0, -0.15, p.x + 0.14, 0.022, 0.15, IRON3);
+          box(p.x, 0.02, -0.045, p.x + 0.06, 0.94, 0.045, IRON3, { rough: 0.5 });
+          box(p.x - 0.02, 0.9, -0.13, p.x + 0.09, 1.02, 0.13, IRON3, { rough: 0.5 });
+          box(p.x - 0.024, 0.93, -0.06, p.x - 0.018, 0.99, 0.06, 0x6fb4e8, { rough: 0.3, ghost: true });
+          [[0.78, 0], [0.66, -0.09], [0.66, 0.09], [0.54, 0]].forEach(function (q) { box(p.x - 0.06, q[0] - 0.045, q[1] - 0.045, p.x, q[0] + 0.045, q[1] + 0.045, 0xd9534f, { rough: 0.6, ghost: true }); });
+          break;
+        }
+        case "incline": {
+          // the seat on its frame, and the back pad raised from the seat's end (after its gap) on a strut
+          const d = 0.12, a = p.ang * Math.PI / 180, sd = p.side === "left" ? -1 : 1, hx = p.side === "left" ? p.x0 : p.x1, g = p.gap || 0;
+          box(p.x0, p.h - 0.03, -d, p.x1, p.h, d, PAD3, { rough: 0.6 });
+          [p.x0 + 0.03, p.x1 - 0.03].forEach(function (x) { box(x - 0.012, 0, -d + 0.02, x + 0.012, p.h - 0.03, d - 0.02, STEEL3, { metal: 0.6, rough: 0.4 }); });
+          const u = [sd * Math.cos(a), Math.sin(a)], n = [sd < 0 ? Math.sin(a) : -Math.sin(a), Math.cos(a)];
+          const m0 = [hx + u[0] * (g + p.len / 2) - n[0] * 0.015, p.h + u[1] * (g + p.len / 2) - n[1] * 0.015];
+          const pad = box(m0[0] - p.len / 2, m0[1] - 0.015, -d, m0[0] + p.len / 2, m0[1] + 0.015, d, PAD3, { rough: 0.6, ghost: true });
+          pad.tilt = sd < 0 ? Math.PI - a : a;
+          rod([m0[0] - n[0] * 0.02, m0[1] - n[1] * 0.02, 0], [hx + sd * 0.02, 0, 0], 0.014, STEEL3, { metal: 0.6, rough: 0.4 });
+          break;
+        }
+      }
+    });
+  }
   /** The props of one moment as boxes: { c: centre, h: half sizes, turn: radians about the upright, colour }, with
       `soft` on what is lain on and not bumped into (a mat, a towel) and `wall` on a wall. They are as deep as real ones
       and centred on the person, except where an exercise is done between two supports. L: the lifted pose, for what the
@@ -900,6 +1009,13 @@
         }
         case "wall": box(p.x, 0, -0.7, p.x + p.side * 0.05, p.h, 0.7, WALL, { wall: p }); break;
         case "block": {
+          if (p.gym) {
+            // the gym's bench: a padded board on a steel frame, narrow along a body lying on it, long across one stepped on
+            const d = p.x1 - p.x0 < 0.25 ? 0.32 : 0.085, z = p.z || 0;
+            box(p.x0, p.gap, z - d, p.x1, p.h, z + d, PAD3, { rough: 0.6 });
+            [[p.x0 + 0.03, -d + 0.03], [p.x0 + 0.03, d - 0.03], [p.x1 - 0.03, -d + 0.03], [p.x1 - 0.03, d - 0.03]].forEach(function (q) { box(q[0] - 0.012, 0, z + q[1] - 0.012, q[0] + 0.012, p.gap, z + q[1] + 0.012, STEEL3, { metal: 0.6, rough: 0.4 }); });
+            break;
+          }
           const d = 0.22;
           box(p.x0, p.gap || 0, -d, p.x1, p.h, d, WOOD);
           if (p.gap) legs(p.x0 + 0.005, p.x1 - 0.005, -d + 0.01, d - 0.01, p.gap, 0.011);
@@ -926,6 +1042,7 @@
       }
     });
     if (L && L.above && L.ctx && (ABOVE[L.ctx.key] || {}).towel) box(L.S.x + 0.07, 0, -0.075, L.S.x + 0.22, 0.022, 0.075, 0xef7d6a, { towel: true });
+    gymSolids(props || [], j, L, out, box);
     if (set.wallBehind && body) box(-0.75, 0, body.backZ() - 0.05, 0.75, 1.25, body.backZ(), WALL, { frame: false, behind: true });
     if (mat && mat.length === 2) {
       // (a yoga mat, about 65 cm wide; it stops at a wall)
@@ -953,7 +1070,7 @@
     let top = 0;
     for (let n = 0; n < things.length; n++) {
       const b = things[n], t = b.c[1] + b.h[1];
-      if (b.soft || b.wall || t <= top || y < t - 0.04 || (from != null ? from : y) < b.c[1]) continue;
+      if (b.soft || b.wall || b.ghost || t <= top || y < t - 0.04 || (from != null ? from : y) < b.c[1]) continue;
       const q = inBox(b, x, y, z);
       if (Math.abs(q[0]) < b.h[0] && Math.abs(q[2]) < b.h[2]) top = t;
     }
@@ -964,7 +1081,7 @@
     let deep = Math.max(0, -y);
     for (let n = 0; n < things.length; n++) {
       const b = things[n];
-      if (b.soft || b.wall) continue;
+      if (b.soft || b.wall || b.ghost) continue;
       const q = inBox(b, x, y, z), ax = b.h[0] - Math.abs(q[0]), ay = b.h[1] - Math.abs(q[1]), az = b.h[2] - Math.abs(q[2]);
       if (ax <= 0 || ay <= 0 || az <= 0) continue;
       const out = Math.min(ax, az, b.h[1] - q[1], b.c[1] - b.h[1] > 0.001 ? b.h[1] + q[1] : Infinity);
@@ -1100,7 +1217,7 @@
   /** How far a part has come up into something from below: the most negative of (the underside of the thing - the
       point), over the points that are in the lower half of a raised thing (a bench, a table top). Infinity if none. */
   Body.prototype.headroom = function (part, things, from) {
-    const v = new T.Vector3(), raised = things.filter(function (b) { return !b.soft && !b.wall && b.c[1] - b.h[1] > 0.01 && (from == null || from < b.c[1]); });
+    const v = new T.Vector3(), raised = things.filter(function (b) { return !b.soft && !b.wall && !b.ghost && b.c[1] - b.h[1] > 0.01 && (from == null || from < b.c[1]); });
     let worst = Infinity;
     if (!raised.length) return worst;
     this.touching()[part].forEach(function (pair) {
@@ -1230,7 +1347,7 @@
   /** How far a part is from the nearest solid surface (the floor, a prop, a wall; negative when it is in one), and the
       way that surface faces: { d, n: [x, y, z] }. */
   Body.prototype.surfaceGap = function (part, things) {
-    const v = new T.Vector3(), out = { d: Infinity, n: [0, 1, 0] }, solid = things.filter(function (b) { return !b.soft; });
+    const v = new T.Vector3(), out = { d: Infinity, n: [0, 1, 0] }, solid = things.filter(function (b) { return !b.soft && !b.ghost; });
     this.touching()[part].forEach(function (pair) {
       const m = pair[0], list = pair[1];
       for (let k = 0; k < list.length; k++) {
@@ -1787,15 +1904,24 @@
   /** The things of a moment (the list that solids() or pose() gave) as meshes, in a group. */
   function thingMeshes(things) {
     const g = new T.Group();
-    (things || []).forEach(function (b) {
-      const m = new T.Mesh(new T.BoxGeometry(2 * b.h[0], 2 * b.h[1], 2 * b.h[2]), new T.MeshStandardMaterial({ color: b.colour, roughness: 0.85 }));
-      m.position.set(b.c[0], b.c[1], b.c[2]);
-      m.rotation.y = b.turn || 0;
-      m.castShadow = !b.soft;
-      m.receiveShadow = true;
-      g.add(m);
-    });
+    (things || []).forEach(function (b) { g.add(thingMesh(b)); });
     return g;
+  }
+  let UP = null;      // (three.js is loaded later than this file)
+  function thingMesh(b) {
+    const geo = b.shape === "sphere" ? new T.SphereGeometry(b.r, 40, 24) : b.shape === "rod" || b.shape === "hex" ? new T.CylinderGeometry(b.r, b.r, b.len, b.shape === "hex" ? 6 : 16)
+      : new T.BoxGeometry(2 * b.h[0], 2 * b.h[1], 2 * b.h[2]);
+    const m = new T.Mesh(geo, new T.MeshStandardMaterial({ color: b.colour, roughness: b.rough != null ? b.rough : 0.85, metalness: b.metal || 0 }));
+    placeThing(m, b);
+    m.castShadow = !b.soft;
+    m.receiveShadow = true;
+    return m;
+  }
+  /** Put a thing's mesh where the thing is: a box turned about the upright (and tilted), a rod along its axis. */
+  function placeThing(m, b) {
+    m.position.set(b.c[0], b.c[1], b.c[2]);
+    if (b.axis) m.quaternion.setFromUnitVectors(UP || (UP = new T.Vector3(0, 1, 0)), new T.Vector3(b.axis[0], b.axis[1], b.axis[2]).normalize());
+    else { m.rotation.set(0, b.turn || 0, b.tilt || 0); }
   }
   /** Free what a group of things holds. */
   function dropThings(g) { g.traverse(function (o) { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); }
@@ -2488,5 +2614,5 @@
     }
     return Math.abs(Math.sin(e.frames[0].t * RAD)) < 0.7 ? [14, 18] : [20, 9];      // lying or leaning on one side; standing, facing the viewer
   }
-  root.Figure3D = { init: init, load: load, Stage: Stage, outfits: OUTFITS, pose: pose, blendFix: blendFix, momentPts: momentPts, _settle: settle, _atlas: function () { return Object.assign({ cell: CELL, cols: COLS }, atlas()); }, thingMeshes: thingMeshes, dropThings: dropThings, viewOf: viewOf, solids: solids, topUnder: topUnder, depthIn: depthIn, lift: lift, extent: extent, liftSide: liftSide, liftFront: liftFront, apply: apply, context: context, frameRot: frameRot, twoBone: twoBone };
+  root.Figure3D = { init: init, load: load, Stage: Stage, outfits: OUTFITS, pose: pose, blendFix: blendFix, momentPts: momentPts, _settle: settle, _atlas: function () { return Object.assign({ cell: CELL, cols: COLS }, atlas()); }, thingMeshes: thingMeshes, thingMesh: thingMesh, placeThing: placeThing, dropThings: dropThings, viewOf: viewOf, solids: solids, topUnder: topUnder, depthIn: depthIn, lift: lift, extent: extent, liftSide: liftSide, liftFront: liftFront, apply: apply, context: context, frameRot: frameRot, twoBone: twoBone };
 })(window);
