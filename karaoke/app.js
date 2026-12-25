@@ -68,9 +68,9 @@ async function api(path, opts = {}) {
   const r = await fetch("https://api.spotify.com/v1" + path, { ...opts,
     headers: { Authorization: "Bearer " + await token(), "Content-Type": "application/json" } });
   if (r.ok) return r.status === 204 ? null : r.text().then(t => { try { return JSON.parse(t); } catch { return null; } });
-  if (r.status === 403) throw new Error("Spotify refused (403). Check that the account has Premium and is added under User Management in your Spotify app.");
-  if (r.status === 429) throw new Error("Spotify says too many requests. Wait a minute and try again.");
-  throw new Error("Spotify error " + r.status + ".");
+  const why = await r.json().then(j => j.error?.message, () => "") || "no reason given";
+  const help = { 403: " Check that the account has Premium and is added under User Management on Spotify's developer website.", 429: " Wait a minute and try again." }[r.status] || "";
+  throw Object.assign(new Error("Spotify error " + r.status + ": " + why + "." + help), { status: r.status });
 }
 
 /* ---------- Lyrics ---------- */
@@ -130,7 +130,7 @@ const keeper = new Audio(quietLoop()); keeper.loop = true;
 const ms = navigator.mediaSession;
 const retake = () => { keeper.pause(); last = ""; return keeper.play().catch(() => {}); };
 
-let slow = 0, player = null, device = "", track = null, raw = [], lines = [], pos = 0, at = 0, paused = true, last = "", upcoming = [], resting = 0;
+let slow = 0, pending = null, blocked = false, player = null, device = "", track = null, raw = [], lines = [], pos = 0, at = 0, paused = true, last = "", upcoming = [], resting = 0;
 let mode = store.get("mode", "one");
 const now = () => pos + (paused ? 0 : (performance.now() - at) / 1000);
 
@@ -154,7 +154,7 @@ function onState(s) {
   if (!s) return;
   const t = s.track_window.current_track;
   const wasPaused = paused;
-  pos = s.position / 1000; at = performance.now(); paused = s.paused;
+  pos = s.position / 1000; at = performance.now(); paused = s.paused; if (!paused) blocked = false;
   $("go").textContent = paused ? "Play" : "Pause";
   if (ms) ms.playbackState = paused ? "paused" : "playing";
   upcoming = s.track_window.next_tracks || [];
@@ -193,10 +193,11 @@ function makePlayer() {
   player = new Spotify.Player({ name: "Car karaoke", volume: 1, enableMediaSession: false,
     getOAuthToken: cb => token().then(cb).catch(e => say(e.message)) });
   const on = (e, f) => player.addListener(e, f);
-  on("ready", d => { device = d.device_id; $("go").textContent = lastList && !track ? "Play " + lastList.name : "Play"; say("Ready. Pick a playlist or search for a song."); });
+  on("ready", d => { device = d.device_id; $("go").textContent = lastList && !track ? "Play " + lastList.name : "Play"; say("Ready. Pick a playlist or search for a song.");
+    clearTimeout(slow); if (pending) { const body = pending; pending = null; play(body); } });
   on("not_ready", () => { device = ""; say("Spotify's player went offline. Tap Start to reconnect."); $("go").textContent = "Start"; });
   on("player_state_changed", onState);
-  on("autoplay_failed", () => { $("go").textContent = "Play"; say("The iPhone blocked autoplay. Tap Play."); });
+  on("autoplay_failed", () => { blocked = true; $("go").textContent = "Play"; say("The iPhone blocked autoplay. Tap Play."); });
   on("account_error", () => say("This needs Spotify Premium, and mobile-only plans don't count."));
   on("authentication_error", e => say("Spotify rejected the sign-in: " + e.message));
   on("initialization_error", e => say("Spotify's player can't run in this browser: " + e.message));
@@ -208,13 +209,14 @@ const stayAwake = () => navigator.wakeLock?.request("screen").catch(() => {});
 
 // Everything that iOS only allows from a tap happens in here, before any waiting.
 function start() {
-  if (!player) return say("Spotify's player is still loading. Try again in a moment.");
+  if (!player) { say("Spotify's player is still loading. Try again in a moment."); return false; }
   keeper.play().catch(() => {}); player.activateElement?.(); 
   stayAwake();
   if (!device) {
     clearTimeout(slow);
-    slow = setTimeout(() => { if (player && !device && $("status").textContent === "Connecting...") say("Spotify's player isn't answering. Reload the page and tap Start again. If it keeps happening, Spotify may not be letting this app play music."); }, 15000);
+    slow = setTimeout(() => { if (player && !device) say("Spotify's player isn't answering. Reload the page and tap Start again. If it keeps happening, Spotify may not be letting this app play music."); }, 15000);
     say("Connecting..."); player.connect().then(ok => { if (!ok) say("Couldn't connect to Spotify."); }); }
+  else if (blocked) { blocked = false; player.resume(); }
   else if (track) player.togglePlay();
   else if (lastList) playList(lastList.uri, lastList.total);
   else say("Pick a playlist or search for a song.");
@@ -227,12 +229,14 @@ function row(name, detail, tap) {
 
 async function search(e) {
   e.preventDefault(); const q = $("q").value.trim(); if (!q) return;
-  const link = q.match(/(playlist|album)[/:]([A-Za-z0-9]{22})/);
-  if (link) return play({ context_uri: "spotify:" + link[1] + ":" + link[2] });
+  const link = q.match(/(playlist|album|track)[/:]([A-Za-z0-9]{22})/);
+  if (link) return play(link[1] === "track" ? { uris: ["spotify:track:" + link[2]] } : { context_uri: "spotify:" + link[1] + ":" + link[2] });
+  if (/^https?:/.test(q)) return say("That link isn't a Spotify playlist, album or song.");
+  say("Searching...");
   try {
     const items = (await api("/search?" + new URLSearchParams({ q, type: "track", limit: 10 })))?.tracks?.items || [];
     $("results").replaceChildren(...items.map(t => row(t.name, t.artists.map(a => a.name).join(", ") + " · " + t.album.name, () => pick(t))));
-    if (!items.length) say("No songs found.");
+    say(items.length ? "Tap a song to play it." : "No songs found.");
   } catch (err) { say(err.message); }
 }
 
@@ -285,10 +289,24 @@ async function loadLists() {
   } catch { $("lists").textContent = "Couldn't load your playlists. Paste a playlist link into the search box instead."; }
 }
 
+async function sendPlay(body) {
+  const go = () => api("/me/player/play?device_id=" + encodeURIComponent(device), { method: "PUT", body: JSON.stringify(body) });
+  try { return await go(); }
+  catch (err) { // a player that has only just connected can be "not found" until it's made the active one
+    if (err.status !== 404) throw err;
+    await api("/me/player", { method: "PUT", body: JSON.stringify({ device_ids: [device], play: false }) }).catch(() => {});
+    await new Promise(r => setTimeout(r, 1000)); return go();
+  }
+}
+
 async function play(body) {
-  if (!device) { start(); return say("Connecting to Spotify. Tap it again when it says Ready."); }
+  if (!device) { // remember it, and play it as soon as Spotify is ready
+    if (start() !== false) { pending = body; say("Connecting to Spotify. Your music starts in a moment."); }
+    return;
+  }
   keeper.play().catch(() => {}); player.activateElement?.();
-  try { await api("/me/player/play?device_id=" + encodeURIComponent(device), { method: "PUT", body: JSON.stringify(body) }); $("results").replaceChildren(); if (body.context_uri || body.uris.length > 1) await sendShuffle(); }
+  say("Starting...");
+  try { await sendPlay(body); $("results").replaceChildren(); if (body.context_uri || body.uris.length > 1) await sendShuffle(); }
   catch (err) { say(err.message); }
 }
 

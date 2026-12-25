@@ -53,7 +53,7 @@ label{display:block;font-weight:600;margin:12px 0 4px}input[type=range]{width:10
     <div class="seg" style="margin:8px 0 0"><button id="back">Back</button><button id="next">Next song</button></div>
     <p class="soft" id="upnext" style="margin:10px 0 0"></p>
   </div>
-  <form id="find"><input type="search" id="q" aria-label="Song or artist" placeholder="Song or artist"><button>Search</button></form>
+  <form id="find"><input type="search" id="q" aria-label="Song or artist" placeholder="Song, artist or playlist link"><button>Search</button></form>
   <div id="results" class="list"></div>
 
   <h2>Keep playing</h2>
@@ -69,8 +69,10 @@ label{display:block;font-weight:600;margin:12px 0 4px}input[type=range]{width:10
   <label for="fit">Characters that fit on the radio: <output id="fitOut"></output></label>
   <input type="range" id="fit" min="14" max="60" step="1">
   <div class="row"><button id="retake">Radio shows the wrong title</button><button id="logout">Sign out</button></div>
+  <p class="soft" style="margin-top:16px">Page version 3</p>
 </section>
 </main>
-<script src="app.js"></script>
+<!-- Raise the number with every change to app.js, so Safari never pairs this page with an older saved copy. -->
+<script src="app.js?v=3"></script>
 </body>
 </html>
