@@ -13,6 +13,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans
 main{max-width:760px;margin:auto;padding:24px 16px 56px}
 h1{font-size:32px;line-height:1.05;margin:0 0 12px}h2{font-size:22px;margin:32px 0 12px}
 p{margin:0 0 12px}.soft{color:var(--soft)}code{overflow-wrap:anywhere;color:#fff}
+#lists{max-height:420px;overflow-y:auto}#shuffle[aria-pressed=true]{border-color:var(--red);background:#0c0c0f}
 #radio{margin:16px 0;border-radius:18px;padding:14px;background:#26272c;border:1px solid #3d3d45}
 #screen{border-radius:8px;background:#0f0f13;text-align:center;border:1px solid #000}
 #screen div{padding:14px;min-height:60px;font-size:22px;line-height:1.35;overflow-wrap:anywhere}
@@ -22,7 +23,7 @@ button{cursor:pointer}input[type=text],input[type=search]{width:100%;font-weight
 .main{width:100%;background:#b81d2c;border-color:var(--red);font-size:20px;min-height:58px;margin-top:14px}
 :focus-visible{outline:3px solid #fff;outline-offset:2px}
 form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
-#results{display:grid;gap:8px;margin-top:12px}#results button{text-align:left}#results span{display:block;font-weight:400;color:var(--soft);margin-top:4px}
+.list{display:grid;gap:8px;margin-top:12px}.list button{text-align:left}.list span{display:block;font-weight:400;color:var(--soft);margin-top:4px}
 .seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:20px}.seg [aria-pressed=true]{border-color:var(--red);background:#0c0c0f}
 label{display:block;font-weight:600;margin:12px 0 4px}input[type=range]{width:100%;padding:0;border:0;background:none;accent-color:var(--red)}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:24px}ol{padding-left:24px}li{margin-bottom:10px}
@@ -49,9 +50,17 @@ label{display:block;font-weight:600;margin:12px 0 4px}input[type=range]{width:10
   <div id="radio">
     <div id="screen"><div id="top">Car karaoke</div><div id="bottom">Tap Start</div></div>
     <button class="main" id="go">Start</button>
+    <div class="seg" style="margin:8px 0 0"><button id="back">Back</button><button id="next">Next song</button></div>
+    <p class="soft" id="upnext" style="margin:10px 0 0"></p>
   </div>
   <form id="find"><input type="search" id="q" aria-label="Song or artist" placeholder="Song or artist"><button>Search</button></form>
-  <div id="results"></div>
+  <div id="results" class="list"></div>
+
+  <h2>Keep playing</h2>
+  <p class="soft">Pick a playlist and the songs play one after another. You can also paste a playlist link into the search box.</p>
+  <button id="shuffle" aria-pressed="false">Shuffle: off</button>
+  <button id="relogin" hidden>Sign in again to see your playlists</button>
+  <div id="lists" class="list"></div>
 
   <h2>Adjust</h2>
   <div class="seg"><button id="m-one" data-mode="one">One line</button><button id="m-two" data-mode="two">This + next</button></div>

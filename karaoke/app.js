@@ -8,7 +8,7 @@ const store = {
 };
 const say = t => { $("status").textContent = t; };
 const REDIRECT = location.origin + location.pathname;
-const SCOPES = "streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state";
+const SCOPES = "streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative user-library-read";
 
 /* ---------- Spotify sign-in (PKCE, so no client secret is involved) ---------- */
 const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -55,10 +55,11 @@ async function finishLogin() {
   if (p.has("error")) throw new Error("Spotify sign-in was cancelled.");
   if (!expected || p.get("state") !== expected) throw new Error("That sign-in link didn't start here. Try again.");
   await tokenRequest({ grant_type: "authorization_code", code: p.get("code"), redirect_uri: REDIRECT, code_verifier: verifier });
+  store.set("scopes", SCOPES);
 }
 
 function signOut(message) {
-  for (const k of ["access", "refresh", "expires"]) store.del(k);
+  for (const k of ["access", "refresh", "expires", "scopes"]) store.del(k);
   player?.disconnect(); player = null; device = ""; keeper.pause();
   show(false); say(message || "Signed out.");
 }
@@ -129,7 +130,7 @@ const keeper = new Audio(quietLoop()); keeper.loop = true;
 const ms = navigator.mediaSession;
 const retake = () => { keeper.pause(); last = ""; return keeper.play().catch(() => {}); };
 
-let slow = 0, player = null, device = "", track = null, raw = [], lines = [], pos = 0, at = 0, paused = true, last = "";
+let slow = 0, player = null, device = "", track = null, raw = [], lines = [], pos = 0, at = 0, paused = true, last = "", upcoming = [], resting = 0;
 let mode = store.get("mode", "one");
 const now = () => pos + (paused ? 0 : (performance.now() - at) / 1000);
 
@@ -156,7 +157,13 @@ function onState(s) {
   pos = s.position / 1000; at = performance.now(); paused = s.paused;
   $("go").textContent = paused ? "Play" : "Pause";
   if (ms) ms.playbackState = paused ? "paused" : "playing";
-  if (paused !== wasPaused) paused ? keeper.pause() : keeper.play().catch(() => {});
+  upcoming = s.track_window.next_tracks || [];
+  $("upnext").textContent = upcoming[0] ? "Up next: " + upcoming[0].name + " · " + upcoming[0].artists.map(a => a.name).join(", ") : "";
+  if (paused !== wasPaused) {
+    // Spotify pauses for a moment between songs. Hold the radio's title through that instead of letting go of it.
+    clearTimeout(resting);
+    if (paused) resting = setTimeout(() => keeper.pause(), 3000); else keeper.play().catch(() => {});
+  }
   if (t && t.id !== track?.id) newTrack(t);
   tick();
 }
@@ -182,10 +189,11 @@ function loadPlayer() {
 }
 
 function makePlayer() {
+  if (!store.get("refresh")) return; // signed out while the player was loading
   player = new Spotify.Player({ name: "Car karaoke", volume: 1, enableMediaSession: false,
     getOAuthToken: cb => token().then(cb).catch(e => say(e.message)) });
   const on = (e, f) => player.addListener(e, f);
-  on("ready", d => { device = d.device_id; $("go").textContent = "Play"; say("Ready. Search for a song."); });
+  on("ready", d => { device = d.device_id; $("go").textContent = lastList && !track ? "Play " + lastList.name : "Play"; say("Ready. Pick a playlist or search for a song."); });
   on("not_ready", () => { device = ""; say("Spotify's player went offline. Tap Start to reconnect."); $("go").textContent = "Start"; });
   on("player_state_changed", onState);
   on("autoplay_failed", () => { $("go").textContent = "Play"; say("The iPhone blocked autoplay. Tap Play."); });
@@ -196,35 +204,91 @@ function makePlayer() {
   say("Tap Start.");
 }
 
+const stayAwake = () => navigator.wakeLock?.request("screen").catch(() => {});
+
 // Everything that iOS only allows from a tap happens in here, before any waiting.
 function start() {
   if (!player) return say("Spotify's player is still loading. Try again in a moment.");
   keeper.play().catch(() => {}); player.activateElement?.(); 
-  navigator.wakeLock?.request("screen").catch(() => {});
+  stayAwake();
   if (!device) {
     clearTimeout(slow);
     slow = setTimeout(() => { if (player && !device && $("status").textContent === "Connecting...") say("Spotify's player isn't answering. Reload the page and tap Start again. If it keeps happening, Spotify may not be letting this app play music."); }, 15000);
     say("Connecting..."); player.connect().then(ok => { if (!ok) say("Couldn't connect to Spotify."); }); }
   else if (track) player.togglePlay();
+  else if (lastList) playList(lastList.uri, lastList.total);
+  else say("Pick a playlist or search for a song.");
+}
+
+function row(name, detail, tap) {
+  const b = document.createElement("button"), s = document.createElement("span");
+  s.textContent = detail; b.append(name, s); b.addEventListener("click", tap); return b;
 }
 
 async function search(e) {
   e.preventDefault(); const q = $("q").value.trim(); if (!q) return;
+  const link = q.match(/(playlist|album)[/:]([A-Za-z0-9]{22})/);
+  if (link) return play({ context_uri: "spotify:" + link[1] + ":" + link[2] });
   try {
     const items = (await api("/search?" + new URLSearchParams({ q, type: "track", limit: 10 })))?.tracks?.items || [];
-    $("results").replaceChildren(...items.map(t => {
-      const b = document.createElement("button"), s = document.createElement("span");
-      s.textContent = t.artists.map(a => a.name).join(", ") + " · " + t.album.name; b.append(t.name, s);
-      b.addEventListener("click", () => play(t.uri)); return b;
-    }));
+    $("results").replaceChildren(...items.map(t => row(t.name, t.artists.map(a => a.name).join(", ") + " · " + t.album.name, () => pick(t))));
     if (!items.length) say("No songs found.");
   } catch (err) { say(err.message); }
 }
 
-async function play(uri) {
-  if (!device) { start(); return say("Connecting to Spotify. Tap the song again when it says Ready."); }
+// A searched song joins the list that's playing. With no list playing, it just plays.
+async function pick(t) {
+  if (!device || !upcoming.length) return play({ uris: [t.uri] });
+  try {
+    await api("/me/player/queue?" + new URLSearchParams({ uri: t.uri, device_id: device }), { method: "POST" });
+    $("results").replaceChildren(); say(t.name + " plays next, then your list carries on.");
+  } catch (err) { say(err.message); }
+}
+
+let shuffle = store.get("shuffle") === "on";
+function paintShuffle() { $("shuffle").textContent = "Shuffle: " + (shuffle ? "on" : "off"); $("shuffle").setAttribute("aria-pressed", shuffle); }
+async function sendShuffle() {
+  for (let i = 0; i < 3; i++) { // Spotify can take a moment to notice that a new list has started
+    try { return await api("/me/player/shuffle?" + new URLSearchParams({ state: shuffle, device_id: device }), { method: "PUT" }); }
+    catch (err) { if (i === 2) say("Couldn't change shuffle. " + err.message); else await new Promise(r => setTimeout(r, 700)); }
+  }
+}
+let lastList = null; // the playlist you used last: it goes to the top, and Play starts it
+try { lastList = JSON.parse(store.get("list", "null")); } catch {}
+function playList(uri, total, name) {
+  if (name) { lastList = { uri, total, name }; store.set("list", JSON.stringify(lastList)); }
+  const body = { context_uri: uri };
+  if (shuffle && total > 1) body.offset = { position: Math.floor(Math.random() * total) }; // otherwise shuffle always opens with song one
+  return play(body);
+}
+async function playLiked() {
+  try {
+    const uris = ((await api("/me/tracks?limit=50"))?.items || []).map(x => x.track?.uri || x.item?.uri).filter(Boolean);
+    if (!uris.length) return say("No liked songs found.");
+    return play({ uris, ...(shuffle && { offset: { position: Math.floor(Math.random() * uris.length) } }) });
+  } catch (err) { say(err.message); }
+}
+async function loadLists() {
+  const allowed = store.get("scopes") === SCOPES;
+  $("relogin").hidden = allowed; if (!allowed) return;
+  try {
+    const items = [];
+    for (let from = 0; from < 300; from += 50) {
+      const page = (await api("/me/playlists?limit=50&offset=" + from))?.items || [];
+      items.push(...page.filter(Boolean)); if (page.length < 50) break;
+    }
+    items.sort((a, b) => (b.uri === lastList?.uri) - (a.uri === lastList?.uri));
+    $("lists").replaceChildren(row("Liked Songs", "Your latest 50", playLiked), ...items.map(p => {
+      const total = (p.items || p.tracks)?.total;
+      return row(p.name, total ? total + " songs" : "Playlist", () => playList(p.uri, total, p.name));
+    }));
+  } catch { $("lists").textContent = "Couldn't load your playlists. Paste a playlist link into the search box instead."; }
+}
+
+async function play(body) {
+  if (!device) { start(); return say("Connecting to Spotify. Tap it again when it says Ready."); }
   keeper.play().catch(() => {}); player.activateElement?.();
-  try { await api("/me/player/play?device_id=" + encodeURIComponent(device), { method: "PUT", body: JSON.stringify({ uris: [uri] }) }); $("results").replaceChildren(); }
+  try { await api("/me/player/play?device_id=" + encodeURIComponent(device), { method: "PUT", body: JSON.stringify(body) }); $("results").replaceChildren(); if (body.context_uri || body.uris.length > 1) await sendShuffle(); }
   catch (err) { say(err.message); }
 }
 
@@ -241,8 +305,13 @@ $("fit").addEventListener("input", () => { store.set("fit", $("fit").value); lin
 for (const b of document.querySelectorAll("[data-mode]")) b.addEventListener("click", () => { mode = b.dataset.mode; store.set("mode", mode); paintMode(); tick(); });
 $("login").addEventListener("click", login); $("go").addEventListener("click", start); $("find").addEventListener("submit", search);
 $("retake").addEventListener("click", () => { retake().then(tick); say("Sent the title again."); });
+$("next").addEventListener("click", () => device && player.nextTrack());
+$("back").addEventListener("click", () => device && player.previousTrack());
+$("relogin").addEventListener("click", login); paintShuffle();
+$("shuffle").addEventListener("click", () => { shuffle = !shuffle; store.set("shuffle", shuffle ? "on" : "off"); paintShuffle(); if (device && track) sendShuffle(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !paused) stayAwake(); });
 $("logout").addEventListener("click", () => signOut());
-if (ms) for (const [a, f] of [["play", () => player?.resume()], ["pause", () => player?.pause()]]) try { ms.setActionHandler(a, f); } catch {}
+if (ms) for (const [a, f] of [["play", () => player?.resume()], ["pause", () => player?.pause()], ["nexttrack", () => player?.nextTrack()], ["previoustrack", () => player?.previousTrack()]]) try { ms.setActionHandler(a, f); } catch {}
 setInterval(tick, 100);
 setInterval(() => { if (player && device && !paused) player.getCurrentState().then(onState).catch(() => {}); }, 2000);
 
@@ -250,7 +319,7 @@ setInterval(() => { if (player && device && !paused) player.getCurrentState().th
   let problem = "";
   try { await finishLogin(); } catch (e) { problem = e.message; }
   const signedIn = !!store.get("refresh"); show(signedIn);
-  if (signedIn) loadPlayer();
+  if (signedIn) { loadPlayer(); loadLists(); }
   if (problem) say(problem);
 })();
 }
