@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Car karaoke</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<style>
+:root{color-scheme:dark;--bg:#17181b;--ink:#f2f1f3;--soft:#b9b7bf;--red:#e5303f;--key:#34343b;--line:#4c4b54}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif;overflow-x:clip}
+main{max-width:760px;margin:auto;padding:24px 16px 56px}
+h1{font-size:32px;line-height:1.05;margin:0 0 12px}h2{font-size:22px;margin:32px 0 12px}
+p{margin:0 0 12px}.soft{color:var(--soft)}code{overflow-wrap:anywhere;color:#fff}
+#radio{margin:16px 0;border-radius:18px;padding:14px;background:#26272c;border:1px solid #3d3d45}
+#screen{border-radius:8px;background:#0f0f13;text-align:center;border:1px solid #000}
+#screen div{padding:14px;min-height:60px;font-size:22px;line-height:1.35;overflow-wrap:anywhere}
+#screen div+div{border-top:1px solid #3b3a43}
+button,input{font:600 17px/1.2 system-ui,sans-serif;color:var(--ink);background:var(--key);border:1px solid var(--line);border-radius:8px;min-height:48px;padding:10px 14px}
+button{cursor:pointer}input[type=text],input[type=search]{width:100%;font-weight:400}
+.main{width:100%;background:#b81d2c;border-color:var(--red);font-size:20px;min-height:58px;margin-top:14px}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+#results{display:grid;gap:8px;margin-top:12px}#results button{text-align:left}#results span{display:block;font-weight:400;color:var(--soft);margin-top:4px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:20px}.seg [aria-pressed=true]{border-color:var(--red);background:#0c0c0f}
+label{display:block;font-weight:600;margin:12px 0 4px}input[type=range]{width:100%;padding:0;border:0;background:none;accent-color:var(--red)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:24px}ol{padding-left:24px}li{margin-bottom:10px}
+</style>
+</head>
+<body>
+<main>
+<h1>Car karaoke</h1>
+<p class="soft" id="status" role="status"></p>
+
+<section id="setup" hidden>
+  <p>One-time setup. You need Spotify Premium.</p>
+  <ol>
+    <li>Sign in at <a href="https://developer.spotify.com/dashboard" style="color:#fff">developer.spotify.com/dashboard</a> and create an app. If it asks which APIs you plan to use, tick Web API and Web Playback SDK.</li>
+    <li>Add this as the Redirect URI: <code id="uri"></code></li>
+    <li>Copy the app's Client ID and paste it here. Don't paste the client secret: this page never needs it.</li>
+  </ol>
+  <label for="cid">Client ID</label>
+  <input type="text" id="cid" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button class="main" id="login">Sign in to Spotify</button>
+</section>
+
+<section id="player" hidden>
+  <div id="radio">
+    <div id="screen"><div id="top">Car karaoke</div><div id="bottom">Tap Start</div></div>
+    <button class="main" id="go">Start</button>
+  </div>
+  <form id="find"><input type="search" id="q" aria-label="Song or artist" placeholder="Song or artist"><button>Search</button></form>
+  <div id="results"></div>
+
+  <h2>Adjust</h2>
+  <div class="seg"><button id="m-one" data-mode="one">One line</button><button id="m-two" data-mode="two">This + next</button></div>
+  <label for="early">Send words early by <output id="earlyOut"></output> s</label>
+  <input type="range" id="early" min="-1" max="3" step="0.1">
+  <label for="fit">Characters that fit on the radio: <output id="fitOut"></output></label>
+  <input type="range" id="fit" min="14" max="60" step="1">
+  <div class="row"><button id="retake">Radio shows the wrong title</button><button id="logout">Sign out</button></div>
+</section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
