@@ -126,7 +126,14 @@ function quietLoop() {
   for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, i % 2, true);
   return URL.createObjectURL(new Blob([v.buffer], { type: "audio/wav" }));
 }
-const keeper = new Audio(quietLoop()); keeper.loop = true;
+// Spotify plays from its own hidden frame, titled "Spotify Embedded Player", and iOS shows one title for the whole page.
+// WebKit prefers the player laid out at 400x300 or more, so this one is that size, clipped to nothing so nobody sees it.
+const keeper = document.createElement("audio");
+Object.assign(keeper, { src: quietLoop(), loop: true, controls: true, tabIndex: -1 });
+keeper.style.cssText = "display:block;width:640px;height:400px";
+const holder = document.createElement("div");
+holder.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none";
+holder.setAttribute("aria-hidden", "true"); holder.append(keeper); document.body.append(holder);
 const ms = navigator.mediaSession;
 const retake = () => { keeper.pause(); last = ""; return keeper.play().catch(() => {}); };
 
@@ -170,7 +177,6 @@ function onState(s) {
 
 async function newTrack(t) {
   track = t; raw = lines = []; say("Finding lyrics for " + t.name + "...");
-  setTimeout(() => { if (track === t && !paused) retake(); }, 1200); // Spotify's player may have taken over the title when it started
   let found = [], failed = false;
   try { found = await findLyrics({ ...t, duration_ms: t.duration_ms }); } catch { failed = true; }
   if (track !== t) return;
