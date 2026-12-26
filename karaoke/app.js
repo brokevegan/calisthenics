@@ -138,23 +138,25 @@ const ms = navigator.mediaSession;
 const retake = () => { keeper.pause(); last = ""; return keeper.play().catch(() => {}); };
 
 let slow = 0, pending = null, blocked = false, player = null, device = "", track = null, raw = [], lines = [], pos = 0, at = 0, paused = true, last = "", upcoming = [], resting = 0;
-let mode = store.get("mode", "one");
+let mode = store.get("layout", "fill");
 const now = () => pos + (paused ? 0 : (performance.now() - at) / 1000);
 
 function current() {
   if (!track) return null;
   const artist = track.artists.map(a => a.name).join(", "), t = now() + Number($("early").value);
   let i = -1; while (i + 1 < lines.length && lines[i + 1].t <= t) i++;
-  if (!lines.length) return { artist, title: track.name };
-  const text = i < 0 ? track.name : lines[i].text;
-  return mode === "two" ? { artist: text, title: lines[i + 1]?.text || "..." } : { artist, title: text };
+  if (!lines.length) return { artist, title: track.name, album: track.album?.name || "" };
+  const text = i < 0 ? track.name : lines[i].text, later = n => lines[i + n]?.text || "...";
+  // The radio shows artist, title, album from top to bottom. When it puts its clock in the middle, it drops the album
+  // and moves the title to the bottom. Filled in singing order, both layouts read correctly with the current line on top.
+  return mode === "fill" ? { artist: text, title: later(1), album: later(2) } : { artist, title: text, album: track.name };
 }
 
 function tick() {
   const m = current(); if (!m) return;
-  const key = m.artist + "|" + m.title; if (key === last) return;
-  last = key; $("top").textContent = m.artist; $("bottom").textContent = m.title;
-  if (ms) ms.metadata = new MediaMetadata({ title: m.title, artist: m.artist, album: track.name });
+  const key = [m.artist, m.title, m.album].join("|"); if (key === last) return;
+  last = key; $("top").textContent = m.artist; $("middle").textContent = m.title; $("bottom").textContent = m.album;
+  if (ms) ms.metadata = new MediaMetadata(m);
 }
 
 function onState(s) {
@@ -326,7 +328,7 @@ const paint = () => { $("earlyOut").textContent = Number($("early").value).toFix
 paint(); paintMode();
 $("early").addEventListener("input", () => { store.set("early", $("early").value); paint(); tick(); });
 $("fit").addEventListener("input", () => { store.set("fit", $("fit").value); lines = fitLines(raw, Number($("fit").value)); paint(); tick(); });
-for (const b of document.querySelectorAll("[data-mode]")) b.addEventListener("click", () => { mode = b.dataset.mode; store.set("mode", mode); paintMode(); tick(); });
+for (const b of document.querySelectorAll("[data-mode]")) b.addEventListener("click", () => { mode = b.dataset.mode; store.set("layout", mode); paintMode(); tick(); });
 $("login").addEventListener("click", login); $("go").addEventListener("click", start); $("find").addEventListener("submit", search);
 $("retake").addEventListener("click", () => { retake().then(tick); say("Sent the title again."); });
 $("next").addEventListener("click", () => device && player.nextTrack());
